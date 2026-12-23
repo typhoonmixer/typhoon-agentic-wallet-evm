@@ -220,7 +220,9 @@ contract RoutingTest {
         registry = new TyphoonRegistry(IVeil(address(pool)));
         registry.pin(33);
         pool.configure(address(registry));
-        vault = TyphoonVault(registry.createVault(address(45), bytes32(uint256(42)), bytes32(uint256(43)), hex"1234"));
+        vault = TyphoonVault(
+            registry.createVault(address(45), bytes32(uint256(42)), bytes32(uint256(43)), new bytes(35 * 32 + 28))
+        );
         f = new uint256[](9);
         f[0] = 0x50524f4f4632;
         f[1] = 0x5649525455414c5f534e4f53;
@@ -259,7 +261,7 @@ contract RoutingTest {
         vault.rotateAgent(address(46));
         (uint256 salt,) = vault.spendState();
         require(salt == 9 && vault.sequence() == 4);
-        registry.replacePolicy(vault, bytes32(uint256(20)), hex"9876");
+        registry.replacePolicy(vault, bytes32(uint256(20)), new bytes(35 * 32 + 28));
         (salt,) = vault.spendState();
         require(salt == 9 && vault.sequence() == 5 && vault.guardrailsVersion() == 2);
     }
@@ -279,8 +281,10 @@ contract RoutingTest {
     }
 
     function testProofBoundToTargetAndMessage() public {
-        TyphoonVault other =
-            TyphoonVault(registry.createVault(address(46), bytes32(uint256(42)), bytes32(uint256(43)), hex"12"));
+        vm.prank(address(47));
+        TyphoonVault other = TyphoonVault(
+            registry.createVault(address(46), bytes32(uint256(42)), bytes32(uint256(43)), new bytes(35 * 32 + 28))
+        );
         vm.expectRevert("TY_PROOF");
         registry.settle(other, f, m);
         m[12] = 123;
@@ -343,6 +347,6 @@ contract RoutingTest {
         vault.setPaused(true);
         vm.expectRevert("TY_POLICY_OWNER");
         vm.prank(address(45));
-        registry.replacePolicy(vault, bytes32(uint256(37)), hex"00");
+        registry.replacePolicy(vault, bytes32(uint256(37)), new bytes(35 * 32 + 28));
     }
 }

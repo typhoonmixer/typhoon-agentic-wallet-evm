@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import assert from 'node:assert/strict'
+import { checkOwnerActions } from './owner-actions.mjs'
 import * as v from '../typhoon-agent-wallet-evm/vendor/veil/index.js'
 import * as t from '../typhoon-agent-wallet-evm/scripts/wallet.mjs'
 
@@ -38,8 +39,8 @@ const call = (sig, ...args) => v.encodeCall(sig, args.map(w))
 const encode = (args) => v.bytesToHex(v.encodeArgs(args))
 const req = (m, ...p) => rpc.request(m, p)
 let owner, poseidon
-async function send(to, data) {
-  const tx = { from: owner, data, ...(to ? { to } : {}) }
+async function send(to, data, from = owner) {
+  const tx = { from, data, ...(to ? { to } : {}) }
   const est = await req('eth_estimateGas', tx)
   const hash = await req('eth_sendTransaction', { ...tx, gas: v.hex(BigInt(est)) })
   const receipt = await v.waitForReceipt(
@@ -135,7 +136,8 @@ async function setup() {
   const agent = v.randomFelt(),
     signer = v.privateKeySigner(agent)
   await req('anvil_setBalance', signer.address, '0x56bc75e2d63100000')
-  const create = async () => {
+  const [, second, third] = await req('eth_accounts')
+  const create = async (account) => {
     const k = v.randomFelt()
     const policy = t.encodePolicy({
       expiry: 0,
@@ -145,13 +147,13 @@ async function setup() {
       recipients: null,
       tokens: [{ address: token, perTx: 40, perWindow: 55 }],
     })
-    const receipt = await send(registry, t.createVaultCall(signer.address, k, policy))
+    const receipt = await send(registry, t.createVaultCall(signer.address, k, policy), account)
     const vault = t.address(receipt.logs.at(-1).topics[1])
     await send(issuer, call('setVerified(address,bool)', vault, 1))
     return { vault, k }
   }
-  const a = await create(),
-    b = await create()
+  const a = await create(owner),
+    b = await create(second)
   for (const x of [pool, owner]) await send(issuer, call('setVerified(address,bool)', x, 1))
   d.vault = a.vault
   writeFileSync(path, t.json(d))
@@ -161,14 +163,18 @@ async function setup() {
   })
   const live = t.load(temp + '/typhoon-program.json')
   d.typhoonProgram = live.program_hash
-  execFileSync(root + 'prover/target/release/typhoon-program', [path, root + 'contracts/out/TyphoonVault.sol/TyphoonVault.json'], {
-    env: { PATH:process.env.PATH, TYPHOON_EVM_RPC_URL:url },
-  })
+  execFileSync(
+    root + 'prover/target/release/typhoon-program',
+    [path, root + 'contracts/out/TyphoonVault.sol/TyphoonVault.json'],
+    {
+      env: { PATH: process.env.PATH, TYPHOON_EVM_RPC_URL: url },
+    },
+  )
   const preview = t.load(temp + '/typhoon-preview.json')
-  for(const field of ['program','program_hash','os_config_hash','vk_root'])
-    assert.equal(live[field],preview[field],field)
-  assert.equal(live.universe.at(-1).address,a.vault)
-  assert.equal(live.universe.at(-1).code_hash,preview.universe.at(-1).code_hash)
+  for (const field of ['program', 'program_hash', 'os_config_hash', 'vk_root'])
+    assert.equal(live[field], preview[field], field)
+  assert.equal(live.universe.at(-1).address, a.vault)
+  assert.equal(live.universe.at(-1).code_hash, preview.universe.at(-1).code_hash)
   console.log('Verified local deployment matches program preview')
 
   await send(registry, call('pin(uint256)', d.typhoonProgram))
@@ -181,15 +187,17 @@ async function setup() {
   const example = t.load(root + 'contracts/script/policy.example.json')
   example.tokens[0].address = token
   writeFileSync(temp + '/policy.json', t.json(example))
-  tool('prepare', path, registry, d.typhoonProgram, owner, temp + '/policy.json', dir)
+  tool('prepare', path, registry, d.typhoonProgram, third, temp + '/policy.json', dir)
   const proposal = t.load(dir + '/create.json')
-  const created = await send(proposal.to, proposal.data)
+  const created = await send(proposal.to, proposal.data, third)
   const fresh = t.address(created.logs.at(-1).topics[1])
   tool('finish', dir, fresh)
   const replace = JSON.parse(tool('policy', dir, temp + '/policy.json'))
-  await send(replace.to, replace.data)
+  await send(replace.to, replace.data, third)
   assert.equal(t.load(dir + '/deployment.json').vault, fresh)
-  if (process.argv.includes('--setup-only')) return console.log('OK: owner setup and policy replacement')
+  await checkOwnerActions({ req, send, registry, rpc })
+  if (process.argv.includes('--setup-only'))
+    return console.log('OK: owner setup and policy replacement')
   await send(token, call('mint(address,uint256)', a.vault, 100))
   const secret = temp + '/setup.secret.json'
   writeFileSync(
@@ -217,7 +225,13 @@ async function setup() {
     d.vault = user.vault
     writeFileSync(path, t.json(d))
     const c = await ctx(user)
-    const request = await t.requestFor(c, kind, BigInt(token), recipient && BigInt(recipient), amount)
+    const request = await t.requestFor(
+      c,
+      kind,
+      BigInt(token),
+      recipient && BigInt(recipient),
+      amount,
+    )
     const st = t.prove(url, path, request, d.typhoonProgram)
     await req('evm_mine')
     const plan = await t.plan(rpc, d, kind, c.seq, st)
@@ -266,22 +280,31 @@ async function setup() {
   // Replace the encrypted policy and widen the block window after paying.
   // No new allowance may be granted, even with a new commitment.
   const changed = t.encodePolicy({
-    expiry:0, windowBlocks:172800, maxTransactions:2, allowWithdraw:true,
-    recipients:null, tokens:[{address:token,perTx:40,perWindow:55}],
+    expiry: 0,
+    windowBlocks: 172800,
+    maxTransactions: 2,
+    allowWithdraw: true,
+    recipients: null,
+    tokens: [{ address: token, perTx: 40, perWindow: 55 }],
   })
-  const replaceData=v.encodeCall('replacePolicy(address,bytes32,bytes)', [
-    w(a.vault),w(t.policyHash(changed)),bytes(t.encryptPolicy(changed,a.k)),
+  const replaceData = v.encodeCall('replacePolicy(address,bytes32,bytes)', [
+    w(a.vault),
+    w(t.policyHash(changed)),
+    bytes(t.encryptPolicy(changed, a.k)),
   ])
-  await send(registry,replaceData)
-  assert.equal((await ctx(a)).info.rules[0].remaining,20n)
-  assert.equal((await ctx(a)).info.remainingTransactions,1n)
-  await send(registry,call('setAgentsPaused(bool)',1))
-  assert.equal((await ctx(a)).paused,true)
-  await send(registry,call('setAgentsPaused(bool)',0))
-  assert.equal((await ctx(a)).paused,false)
+  await send(registry, replaceData)
+  assert.equal((await ctx(a)).info.rules[0].remaining, 20n)
+  assert.equal((await ctx(a)).info.remainingTransactions, 1n)
+  await send(registry, call('setAgentsPaused(bool)', 1))
+  assert.equal((await ctx(a)).paused, true)
+  await send(registry, call('setAgentsPaused(bool)', 0))
+  assert.equal((await ctx(a)).paused, false)
   console.log('Verified policy replacement, block window carry and registry pause')
 
-  await assert.rejects(t.requestFor(await ctx(a), 4, BigInt(token), BigInt(owner), 21n), /TY_WINDOW/)
+  await assert.rejects(
+    t.requestFor(await ctx(a), 4, BigInt(token), BigInt(owner), 21n),
+    /TY_WINDOW/,
+  )
   // Confirm that omitting the friendly JS limit check does not weaken the
   // actual Solidity check executed by the prover.
   const over = await ctx(a)

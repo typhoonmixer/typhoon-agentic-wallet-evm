@@ -11,13 +11,22 @@ The V2 policy envelope prefixes a private blinding word to the Cairo policy layo
 | Area | Status |
 | --- | --- |
 | Encrypted payment guardrails | Local payment proofs. Missing price data blocks payments that require a price. |
-| Names, pause and ownership | Eight encrypted name words, owner controls, agent revocation, registry pause and two-step admin transfer. No complete owner-signature or identity derivation flow. |
-| Spending and tighter trading rules | Foundry compares selected outputs with vectors generated directly from the Cairo tests. |
+| Names, pause and ownership | One vault per owner key, eight encrypted name words, EIP-712 owner actions, agent revocation, registry pause and two-step admin transfer. Wallet identity derivation, owner batch execution and upgrades remain incomplete. |
+| Spending and tighter trading rules | Foundry compares ten spending states and both directions of a tighter-rule calculation with Cairo. This covers only a subset of the Cairo tests. |
 | Trading | Isolated validation, token lists, cool-off, exposure, position limits, stops, slippage and approval decisions. No live trading. A payment with V7 rules fails closed pending portfolio, price, fill and approval integration. |
 | Services and treasury | Isolated tests for destination, purchase limits, approval thresholds, two-step ownership and withdrawals. No CCTP settlement, fee collection or signed approval consumption. |
 | Protocols and administration | Adapter execution, shadow accounts, reservations, upgrade delays, registry price feeds and full fee handling remain incomplete. |
 
 Only WBNB was requested for the BNB test pool. The Cairo real-world route uses USDC and a Base CCTP destination. [Circle lists BNB Smart Chain for USYC only](https://developers.circle.com/crosschain-transfers/supported-blockchains). No WBNB to USDC conversion or alternative bridge has been assumed.
+
+## Owner actions on Anvil
+
+The EIP-712 domain uses Typhoon, version 2, the chain ID and the verifying contract. The registry verifies CreateVault and SetGuardrails. The vault verifies SetName, SetAgent and SetPaused. See [the independent typed-data example](tests/owner-actions.mjs) for the field order and types. This example uses synthetic encrypted fields to check the signature encoding. The separate payment tests encrypt real local policies with the wallet.
+
+- A signed creation binds the owner, optional linked wallet, agent, viewing commitment, policy commitment, name and encrypted policy. A linked wallet must submit its own creation. An unlinked creation can be submitted by a relay. The owner key address is public in both modes.
+- For direct creation the transaction sender is both the owner key and the linked wallet. Use distinct owner keys for separate vaults. The registry's factory predicts the CREATE2 address from the full configuration.
+- Pause, rotation and renaming share a nonce. Direct calls and signed calls advance it. Policy updates use the prior policy version instead and bind the encrypted contacts. Neither nonce tracks the payment sequence.
+- Each encrypted policy holds 35 to 312 words including the blinding word, plus a 12-byte IV and a 16-byte tag. The registry checks the length. The wallet checks the tag and commitment. The proof enforces the policy when the agent spends.
 
 ## Reproduce locally
 
@@ -39,6 +48,10 @@ python3 tests/cairo-reference.py ../contracts
 (cd contracts && forge test --match-contract CairoReferenceTest)
 ```
 
+For a faster check of registration setup and the owner signatures, run `node tests/local.mjs --setup-only`. The test uses disposable Anvil accounts.
+
 ## Proof performance
+
+The proof engine and verifier come from proof2-evm. The Typhoon program commits to the ordered Veil code table followed by the Typhoon vault runtime. The local test computes the program from the compiled artifact and again from the deployed runtime. It checks both before pinning. Recompile and repeat that check after any change to vault bytecode.
 
 The native client requests public runtime code in groups of eight at one block, checks response identifiers and restores manifest order. It falls back to individual requests when batching is unavailable. The private execution and policy stay local. Neither verification nor the cryptographic proof configuration was relaxed. Compare like-for-like networks and action types before attributing a timing difference to batching.

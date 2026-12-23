@@ -3,6 +3,8 @@ pragma solidity ^0.8.28;
 
 import {IVeil, ISnip36} from "./IVeil.sol";
 import {TyphoonVault} from "./TyphoonVault.sol";
+import {OwnerAuthorization} from "./OwnerAuthorization.sol";
+import {TyphoonVaultFactory} from "./TyphoonVaultFactory.sol";
 import {Guardrails} from "./Guardrails.sol";
 
 /// Vault factory and SNIP-36 verifier adapter for one Veil pool.
@@ -19,6 +21,15 @@ contract TyphoonRegistry is ISnip36 {
     address public pendingAdmin;
     bool public agentsPaused;
     uint64 public vaultCount;
+    TyphoonVaultFactory public immutable factory;
+    mapping(address => address) public vaultOf;
+    mapping(address => bytes32[]) private encryptedContacts;
+    bytes32 private constant CREATE_TYPE = keccak256(
+        "CreateVault(address owner,address linkedWallet,address agent,bytes32 viewingCommitment,bytes32 policyCommitment,bytes32[8] name,bytes encrypted,uint256 nonce)"
+    );
+    bytes32 private constant POLICY_TYPE =
+        keccak256("SetGuardrails(address vault,bytes32 commitment,bytes encrypted,bytes32[] contacts,uint64 version)");
+    event GuardrailsUpdated(address indexed vault, uint64 version);
     event AdminProposed(address indexed next);
     event AdminChanged(address indexed previous, address indexed next);
     event AgentPauseChanged(bool paused);
@@ -67,6 +78,7 @@ contract TyphoonRegistry is ISnip36 {
         (address original, uint256 program, uint256 os) = pool_.proofConfig();
         require(original.code.length > 0 && program != 0 && os != 0, "TY_BASE");
         pool = pool_;
+        factory = new TyphoonVaultFactory(pool_, program);
         verifier = ISnip36(original);
         veilProgram = program;
         osConfig = os;
@@ -91,18 +103,113 @@ contract TyphoonRegistry is ISnip36 {
         external
         returns (address vault)
     {
-        require(encrypted.length > 0, "TY_EMPTY");
-        vault = address(new TyphoonVault(pool, veilProgram, msg.sender, agent, viewingCommitment, commitment));
+        bytes32[8] memory name;
+        return _create(
+            TyphoonVaultFactory.Config(msg.sender, msg.sender, agent, viewingCommitment, commitment, name), encrypted
+        );
+    }
+
+    function creationDigest(TyphoonVaultFactory.Config calldata c, bytes calldata encrypted)
+        public
+        view
+        returns (bytes32)
+    {
+        return OwnerAuthorization.digest(
+            keccak256(
+                abi.encode(
+                    CREATE_TYPE,
+                    c.owner,
+                    c.linkedWallet,
+                    c.agent,
+                    c.viewingCommitment,
+                    c.policyCommitment,
+                    keccak256(abi.encode(c.name)),
+                    keccak256(encrypted),
+                    uint256(0)
+                )
+            )
+        );
+    }
+
+    /// A zero linked wallet lets any relay submit the owner's signature.
+    /// A public link needs both the owner's signature and a call from that wallet.
+    function createVaultSigned(
+        TyphoonVaultFactory.Config calldata c,
+        bytes calldata encrypted,
+        bytes calldata signature
+    ) external returns (address) {
+        require(c.linkedWallet == address(0) || msg.sender == c.linkedWallet, "TY_NOT_OWNER_WALLET");
+        OwnerAuthorization.check(c.owner, creationDigest(c, encrypted), signature);
+        return _create(c, encrypted);
+    }
+
+    // 34..311 policy words from guardrails.cairo, one blinding word and
+    // the 12-byte IV and 16-byte authentication tag used in wallet.mjs.
+    function _checkEnvelope(bytes calldata encrypted) private pure {
+        uint256 n = encrypted.length;
+        require(n >= 35 * 32 + 28 && n <= 312 * 32 + 28 && n % 32 == 28, "TY_GUARDRAILS_BAD_LEN");
+    }
+
+    function _create(TyphoonVaultFactory.Config memory c, bytes calldata encrypted) private returns (address vault) {
+        require(vaultOf[c.owner] == address(0), "TY_VAULT_EXISTS");
+        _checkEnvelope(encrypted);
+        vault = factory.deploy(c);
         ++vaultCount;
+        vaultOf[c.owner] = vault;
         isVault[vault] = true;
         encryptedPolicy[vault] = encrypted;
-        emit VaultCreated(vault, msg.sender, agent);
+        emit VaultCreated(vault, c.owner, c.agent);
+    }
+
+    function getContacts(address vault) external view returns (bytes32[] memory) {
+        return encryptedContacts[vault];
+    }
+
+    function policyDigest(TyphoonVault vault, bytes32 commitment, bytes calldata encrypted, bytes32[] calldata contacts)
+        public
+        view
+        returns (bytes32)
+    {
+        require(isVault[address(vault)], "TY_VAULT");
+        return OwnerAuthorization.digest(
+            keccak256(
+                abi.encode(
+                    POLICY_TYPE,
+                    address(vault),
+                    commitment,
+                    keccak256(encrypted),
+                    keccak256(abi.encodePacked(contacts)),
+                    vault.guardrailsVersion()
+                )
+            )
+        );
+    }
+
+    function replacePolicySigned(
+        TyphoonVault vault,
+        bytes32 commitment,
+        bytes calldata encrypted,
+        bytes32[] calldata contacts,
+        bytes calldata signature
+    ) external {
+        require(contacts.length <= 233, "TY_CONTACTS_BAD_LEN");
+        bytes32 hash = policyDigest(vault, commitment, encrypted, contacts);
+        address signer = vault.owner();
+        OwnerAuthorization.check(signer, hash, signature);
+        _replace(vault, signer, commitment, encrypted);
+        encryptedContacts[address(vault)] = contacts;
     }
 
     function replacePolicy(TyphoonVault vault, bytes32 commitment, bytes calldata encrypted) external {
-        require(isVault[address(vault)] && encrypted.length > 0, "TY_VAULT");
-        vault.replacePolicy(msg.sender, commitment);
+        _replace(vault, msg.sender, commitment, encrypted);
+    }
+
+    function _replace(TyphoonVault vault, address signer, bytes32 commitment, bytes calldata encrypted) private {
+        require(isVault[address(vault)], "TY_VAULT");
+        _checkEnvelope(encrypted);
+        vault.replacePolicy(signer, commitment);
         encryptedPolicy[address(vault)] = encrypted;
+        emit GuardrailsUpdated(address(vault), vault.guardrailsVersion());
     }
 
     function settle(TyphoonVault vault, uint256[] calldata facts, uint256[] calldata message) external {

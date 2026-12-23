@@ -28,6 +28,26 @@ contract CairoReferenceTest {
         this.step(p, state, 1100, 2940, 1, Ref.s4());
     }
 
+    function testCairoRemoveAndRestoreRule() public view {
+        uint256[11] memory state;
+        uint256[] memory p = Ref.policy();
+        state = this.step(p, state, 1000, 1500, 150, Ref.s1());
+        state = this.step(Ref.wbtcOnly(), state, 1005, 2940, 1, Ref.s5());
+        this.step(p, state, 1006, 1500, 150, Ref.s6());
+    }
+
+    function testCairoWindowChanges() public view {
+        uint256[11] memory state;
+        uint256[] memory p = Ref.policy();
+        state = this.step(p, state, 1000, 1500, 150, Ref.s1());
+        p[2] = 1000;
+        state = this.step(p, state, 1100, 1500, 80, Ref.s7());
+        uint256[11] memory last = this.step(p, state, 1999, 1500, 70, Ref.s8());
+        this.step(p, last, 2000, 1500, 150, Ref.s9());
+        p[2] = 10;
+        this.step(p, state, 1110, 1500, 150, Ref.s10());
+    }
+
     function testCairoTighterRules() public pure {
         uint256[] memory a = Ref.ra();
         uint256[] memory b = Ref.rb();

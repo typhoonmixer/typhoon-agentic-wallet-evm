@@ -154,6 +154,15 @@ library CairoVectors {
         a[4] = 2940;
     }
 
+    function s10() internal pure returns (uint256[] memory a) {
+        a = new uint256[](11);
+        a[0] = 1110;
+        a[1] = 1;
+        a[2] = 1500;
+        a[3] = 150;
+        a[4] = 2940;
+    }
+
     function s2() internal pure returns (uint256[] memory a) {
         a = new uint256[](11);
         a[0] = 1020;
@@ -181,5 +190,68 @@ library CairoVectors {
         a[2] = 1500;
         a[4] = 2940;
         a[5] = 1;
+    }
+
+    function s5() internal pure returns (uint256[] memory a) {
+        a = new uint256[](11);
+        a[0] = 1005;
+        a[1] = 2;
+        a[2] = 2940;
+        a[3] = 1;
+        a[4] = 1500;
+        a[5] = 150;
+    }
+
+    function s6() internal pure returns (uint256[] memory a) {
+        a = new uint256[](11);
+        a[0] = 1006;
+        a[1] = 3;
+        a[2] = 1500;
+        a[3] = 300;
+        a[4] = 2940;
+        a[5] = 1;
+    }
+
+    function s7() internal pure returns (uint256[] memory a) {
+        a = new uint256[](11);
+        a[0] = 1100;
+        a[1] = 2;
+        a[2] = 1500;
+        a[3] = 230;
+        a[4] = 2940;
+    }
+
+    function s8() internal pure returns (uint256[] memory a) {
+        a = new uint256[](11);
+        a[0] = 1999;
+        a[1] = 3;
+        a[2] = 1500;
+        a[3] = 300;
+        a[4] = 2940;
+    }
+
+    function s9() internal pure returns (uint256[] memory a) {
+        a = new uint256[](11);
+        a[0] = 2000;
+        a[1] = 1;
+        a[2] = 1500;
+        a[3] = 150;
+        a[4] = 2940;
+    }
+
+    function wbtcOnly() internal pure returns (uint256[] memory a) {
+        a = new uint256[](37);
+        a[0] = 6;
+        a[2] = 100;
+        a[3] = 3;
+        a[4] = 2;
+        a[5] = 1;
+        a[6] = 2940;
+        a[7] = 1;
+        a[8] = 2;
+        a[18] = 1;
+        a[19] = 2772;
+        a[33] = 1;
+        a[34] = 2827;
     }
 }

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {IVeil, IERC20} from "./IVeil.sol";
+import {OwnerAuthorization} from "./OwnerAuthorization.sol";
 import {Guardrails} from "./Guardrails.sol";
 
 /// A Veil account with a shared runtime across all owners. Only derive() returns
@@ -36,9 +37,46 @@ contract TyphoonVault {
     bytes32[8] private encryptedName;
     uint64 public guardrailsVersion;
     uint64 public guardrailsSavedAt;
+    address public linkedWallet;
+    uint256 public ownerNonce;
+    bytes32 private constant NAME_TYPE = keccak256("SetName(bytes32[8] name,uint256 nonce)");
+    bytes32 private constant AGENT_TYPE = keccak256("SetAgent(address agent,uint256 nonce)");
+    bytes32 private constant PAUSE_TYPE = keccak256("SetPaused(bool paused,uint256 nonce)");
     event NameSet();
 
+    function nameDigest(bytes32[8] calldata name) public view returns (bytes32) {
+        return OwnerAuthorization.digest(keccak256(abi.encode(NAME_TYPE, keccak256(abi.encode(name)), ownerNonce)));
+    }
+
+    function agentDigest(address next) public view returns (bytes32) {
+        return OwnerAuthorization.digest(keccak256(abi.encode(AGENT_TYPE, next, ownerNonce)));
+    }
+
+    function pauseDigest(bool stop) public view returns (bytes32) {
+        return OwnerAuthorization.digest(keccak256(abi.encode(PAUSE_TYPE, stop, ownerNonce)));
+    }
+
+    function setNameSigned(bytes32[8] calldata name, bytes calldata signature) external {
+        OwnerAuthorization.check(owner, nameDigest(name), signature);
+        _setName(name);
+    }
+
+    function setPausedSigned(bool stop, bytes calldata signature) external {
+        OwnerAuthorization.check(owner, pauseDigest(stop), signature);
+        _pause(stop);
+    }
+
+    function rotateAgentSigned(address next, bytes calldata signature) external {
+        OwnerAuthorization.check(owner, agentDigest(next), signature);
+        _rotate(next);
+    }
+
     function setName(bytes32[8] calldata name) external onlyOwner {
+        _setName(name);
+    }
+
+    function _setName(bytes32[8] calldata name) private {
+        ++ownerNonce;
         encryptedName = name;
         emit NameSet();
     }
@@ -52,13 +90,18 @@ contract TyphoonVault {
     constructor(
         IVeil pool_,
         uint256 veilProgram_,
+        address registry_,
         address owner_,
+        address linkedWallet_,
         address agent_,
         bytes32 viewingCommitment_,
-        bytes32 policyHash_
+        bytes32 policyHash_,
+        bytes32[8] memory name_
     ) {
         require(owner_ != address(0) && viewingCommitment_ != 0, "TY_OWNER");
-        registry = msg.sender;
+        registry = registry_;
+        linkedWallet = linkedWallet_;
+        encryptedName = name_;
         pool = pool_;
         veilProgram = veilProgram_;
         owner = owner_;
@@ -86,16 +129,26 @@ contract TyphoonVault {
     }
 
     function setPaused(bool stop) external onlyOwner {
+        _pause(stop);
+    }
+
+    function _pause(bool stop) private {
+        ++ownerNonce;
         _configure(agent, stop, policyHash);
     }
 
     function rotateAgent(address next) external onlyOwner {
+        _rotate(next);
+    }
+
+    function _rotate(address next) private {
+        ++ownerNonce;
         _configure(next, paused, policyHash);
     }
 
     // Rule changes never erase spending. The next derive reconciles by asset.
     function replacePolicy(address caller, bytes32 commitment) external onlyRegistry {
-        require(caller == owner && policyHash != commitment, "TY_POLICY_OWNER");
+        require(caller == owner, "TY_POLICY_OWNER");
         ++guardrailsVersion;
         guardrailsSavedAt = uint64(block.timestamp);
         _configure(agent, paused, commitment);

@@ -8,7 +8,7 @@ import * as v from '../vendor/veil/index.js'
 
 const policy = {
   expiry: 0,
-  windowSeconds: 100,
+  windowBlocks: 100,
   maxTransactions: 3,
   allowWithdraw: false,
   recipients: [t.address(3)],
@@ -28,7 +28,7 @@ test('encrypted policy opens locally and rejects changed commitment, ciphertext 
 })
 test('rejects duplicate tokens, invalid periods and unsafe JS numbers', () => {
   assert.throws(() => t.encodePolicy({ ...policy, tokens: [...policy.tokens, ...policy.tokens] }))
-  assert.throws(() => t.encodePolicy({ ...policy, windowSeconds: 0 }))
+  assert.throws(() => t.encodePolicy({ ...policy, windowBlocks: 0 }))
   assert.throws(() => t.encodePolicy({ ...policy, expiry: Number.MAX_SAFE_INTEGER + 1 }))
 })
 test('one token base unit survives decimal conversion', () => {
@@ -44,9 +44,9 @@ test('address validation checks malformed, zero and mixed-case checksum errors',
 })
 test('expiry, count, allowlist and caps are enforced together', () => {
   const p = t.encodePolicy(policy)
-  const l = t.limits(p, [2n, 2n, 15n, 0n, 0n, 0n], 260n)
+  const l = t.limits(p, [201n, 2n, 1n, 15n, 0n, 0n, 0n, 0n, 0n, 0n, 0n], 260n)
   assert.equal(l.rules[0].next, 5n)
-  assert.equal(l.resetAt, 300n)
+  assert.equal(l.resetBlock, 300n)
   t.preflight(l, 3, 1n, 3n, 5n)
   assert.throws(() => t.preflight(l, 3, 1n, 3n, 6n), /TY_WINDOW/)
   assert.throws(() => t.preflight(l, 3, 1n, 4n, 1n), /TY_RECIPIENT/)
@@ -90,4 +90,14 @@ test('no setup, world-readable setup and unknown flags fail without submitting',
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('zero cap is zero, and spending follows the asset through rule changes',()=>{
+  const rule={address:t.address(2),perTx:0,perWindow:0}
+  const p=t.encodePolicy({...policy,tokens:[rule,...policy.tokens]})
+  const limits=t.limits(p,[201n,1n,1n,19n,0n,0n,0n,0n,0n,0n,0n],250n)
+  assert.equal(limits.rules[0].next,0n)
+  assert.equal(limits.rules[1].next,1n)
+  assert.throws(()=>t.preflight(limits,3,2n,3n,1n),/TY_PER_TX/)
+  assert.throws(()=>t.encodePolicy({...policy,tokens:[{...rule,perTx:1}]}))
 })

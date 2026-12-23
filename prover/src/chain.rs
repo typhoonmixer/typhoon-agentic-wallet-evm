@@ -183,6 +183,28 @@ impl Rpc {
         u64_of(&self.call("eth_blockNumber", json!([]))?, "eth_blockNumber")
     }
 
+    // Only batch public runtime requests, never private calldata. JSON-RPC
+    // replies may arrive in any order. Preserve the exact code-id ordering.
+    fn code_batch(&self, addresses: &[Address], block: u64) -> Option<Vec<Vec<u8>>> {
+        let requests: Vec<_> = addresses.iter().enumerate().map(|(i, a)| {
+            json!({"jsonrpc":"2.0","id":i,"method":"eth_getCode","params":[hx(a),block_tag(block)]})
+        }).collect();
+        let body = serde_json::to_string(&requests).ok()?;
+        let response = self.post(&body).ok()?.ok()?;
+        let replies: Vec<Value> = serde_json::from_slice(&response).ok()?;
+        if replies.len() != addresses.len() { return None; }
+        let mut codes = vec![None; addresses.len()];
+        for reply in replies {
+            if reply["jsonrpc"] != "2.0" || reply.get("error").is_some() { return None; }
+            let id = usize::try_from(reply["id"].as_u64()?).ok()?;
+            let slot = codes.get_mut(id)?;
+            if slot.is_some() { return None; }
+            let hex = reply["result"].as_str()?.strip_prefix("0x")?;
+            *slot = Some(hex::decode(hex).ok()?);
+        }
+        codes.into_iter().collect()
+    }
+
     pub fn code(&self, a: &Address, block: u64) -> Result<Vec<u8>, String> {
         unhex(str_of(&self.call("eth_getCode", json!([hx(a), block_tag(block)]))?, "eth_getCode")?)
     }
@@ -454,15 +476,26 @@ pub fn universe_codes(rpc: &Rpc, d: &Deployment, block: u64) -> Result<Vec<(Addr
     // program even when their addresses sort differently among the pool contracts.
     let mut set: BTreeSet<Address> = d.universe.iter().copied().collect();
     set.remove(&d.pool);
-    set.iter().chain(std::iter::once(&d.pool))
-        .map(|a| {
-            let c = rpc.code(a, block)?;
-            if c.is_empty() {
+    let addresses: Vec<_> = set.into_iter().chain(std::iter::once(d.pool)).collect();
+    let mut result = Vec::with_capacity(addresses.len());
+    let mut batch_supported = true;
+    for chunk in addresses.chunks(8) {
+        let batch = if batch_supported && chunk.len() > 1 { rpc.code_batch(chunk, block) } else { None };
+        let codes = match batch {
+            Some(codes) => codes,
+            None => {
+                batch_supported = false;
+                chunk.iter().map(|a| rpc.code(a, block)).collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        for (a, code) in chunk.iter().zip(codes) {
+            if code.is_empty() {
                 return Err(format!("universe account {} has no code at block {block}", hx(a)));
             }
-            Ok((*a, c))
-        })
-        .collect()
+            result.push((*a, code));
+        }
+    }
+    Ok(result)
 }
 
 /// The accounts of a block-anchored run, in `p2::anchored_world`'s order: precompiles 0x01 and
@@ -749,6 +782,39 @@ pub fn call_run(rpc: &Rpc, d: &Deployment, data: &[u8], block: Option<u64>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typhoon_code_order_is_stable_across_reversed_batch_replies() {
+        let rpc = Rpc::with_post(|s| {
+            let req: Vec<Value> = serde_json::from_str(s).unwrap();
+            let replies: Vec<_> = req.iter().rev().map(|r| {
+                assert_eq!(r["method"], "eth_getCode");
+                assert_eq!(r["params"][1], "0x61");
+                json!({"jsonrpc":"2.0","id":r["id"],"result":r["params"][0]})
+            }).collect();
+            Ok(serde_json::to_string(&replies).unwrap())
+        });
+        let deployment = Deployment { chain_id: 97, pool: [1;20], universe: (2..17).rev().map(|i| [i;20]).collect() };
+        let result = universe_codes(&rpc, &deployment, 97).unwrap();
+        let expected: Vec<_> = (2..17).chain([1]).map(|i| ([i;20], vec![i;20])).collect();
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn ambiguous_batch_falls_back_to_individual_code_reads() {
+        let rpc = Rpc::with_post(|s| {
+            let req: Value = serde_json::from_str(s).unwrap();
+            if req.is_array() {
+                return Ok(json!([{"jsonrpc":"2.0","id":0,"result":"0x01"},
+                                 {"jsonrpc":"2.0","id":0,"result":"0x02"}]).to_string());
+            }
+            assert_eq!(req["params"][1], "0x7b");
+            Ok(json!({"jsonrpc":"2.0","id":1,"result":"0x42"}).to_string())
+        });
+        let deployment = Deployment { chain_id: 97, pool: [1;20], universe: vec![[2;20]] };
+        assert_eq!(universe_codes(&rpc, &deployment, 123).unwrap(),
+                   vec![([2;20], vec![0x42]), ([1;20], vec![0x42])]);
+    }
 
     /// A header built from JSON fields hashes like the chain's: the mainnet genesis block (frontier
     /// fields only) and the field encoding rules (quantities minimal, bytes as given).

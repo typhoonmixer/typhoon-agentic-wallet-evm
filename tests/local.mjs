@@ -139,7 +139,7 @@ async function setup() {
     const k = v.randomFelt()
     const policy = t.encodePolicy({
       expiry: 0,
-      windowSeconds: 86400,
+      windowBlocks: 86400,
       maxTransactions: 2,
       allowWithdraw: true,
       recipients: null,
@@ -159,7 +159,18 @@ async function setup() {
     env: { PATH: process.env.PATH, TYPHOON_EVM_RPC_URL: url },
     stdio: 'inherit',
   })
-  d.typhoonProgram = t.load(temp + '/typhoon-program.json').program_hash
+  const live = t.load(temp + '/typhoon-program.json')
+  d.typhoonProgram = live.program_hash
+  execFileSync(root + 'prover/target/release/typhoon-program', [path, root + 'contracts/out/TyphoonVault.sol/TyphoonVault.json'], {
+    env: { PATH:process.env.PATH, TYPHOON_EVM_RPC_URL:url },
+  })
+  const preview = t.load(temp + '/typhoon-preview.json')
+  for(const field of ['program','program_hash','os_config_hash','vk_root'])
+    assert.equal(live[field],preview[field],field)
+  assert.equal(live.universe.at(-1).address,a.vault)
+  assert.equal(live.universe.at(-1).code_hash,preview.universe.at(-1).code_hash)
+  console.log('Verified local deployment matches program preview')
+
   await send(registry, call('pin(uint256)', d.typhoonProgram))
   await configure(registry)
   const tool = (...args) =>
@@ -252,6 +263,24 @@ async function setup() {
   assert.equal(await balance(b), 35n)
   assert.equal(await balance(a), 65n)
   assert.equal((await ctx(a)).info.rules[0].remaining, 20n)
+  // Replace the encrypted policy and widen the block window after paying.
+  // No new allowance may be granted, even with a new commitment.
+  const changed = t.encodePolicy({
+    expiry:0, windowBlocks:172800, maxTransactions:2, allowWithdraw:true,
+    recipients:null, tokens:[{address:token,perTx:40,perWindow:55}],
+  })
+  const replaceData=v.encodeCall('replacePolicy(address,bytes32,bytes)', [
+    w(a.vault),w(t.policyHash(changed)),bytes(t.encryptPolicy(changed,a.k)),
+  ])
+  await send(registry,replaceData)
+  assert.equal((await ctx(a)).info.rules[0].remaining,20n)
+  assert.equal((await ctx(a)).info.remainingTransactions,1n)
+  await send(registry,call('setAgentsPaused(bool)',1))
+  assert.equal((await ctx(a)).paused,true)
+  await send(registry,call('setAgentsPaused(bool)',0))
+  assert.equal((await ctx(a)).paused,false)
+  console.log('Verified policy replacement, block window carry and registry pause')
+
   await assert.rejects(t.requestFor(await ctx(a), 4, BigInt(token), BigInt(owner), 21n), /TY_WINDOW/)
   // Confirm that omitting the friendly JS limit check does not weaken the
   // actual Solidity check executed by the prover.

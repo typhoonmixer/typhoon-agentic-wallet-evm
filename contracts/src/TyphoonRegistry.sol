@@ -15,6 +15,43 @@ contract TyphoonRegistry is ISnip36 {
     uint256 public immutable veilProgram;
     uint256 public immutable osConfig;
     address public immutable installer;
+    address public admin;
+    address public pendingAdmin;
+    bool public agentsPaused;
+    uint64 public vaultCount;
+    event AdminProposed(address indexed next);
+    event AdminChanged(address indexed previous, address indexed next);
+    event AgentPauseChanged(bool paused);
+    modifier onlyAdmin() {
+        require(msg.sender == admin, "TY_ADMIN");
+        _;
+    }
+
+    function transferAdmin(address next) external onlyAdmin {
+        // Zero cancels an outstanding handoff.
+        pendingAdmin = next;
+        emit AdminProposed(next);
+    }
+
+    function renounceAdmin() external onlyAdmin {
+        require(!agentsPaused, "TY_AGENTS_PAUSED");
+        emit AdminChanged(admin, address(0));
+        delete pendingAdmin;
+        delete admin;
+    }
+
+    function acceptAdmin() external {
+        require(msg.sender != address(0) && msg.sender == pendingAdmin, "TY_ADMIN");
+        emit AdminChanged(admin, msg.sender);
+        admin = msg.sender;
+        delete pendingAdmin;
+    }
+
+    function setAgentsPaused(bool stop) external onlyAdmin {
+        agentsPaused = stop;
+        emit AgentPauseChanged(stop);
+    }
+
     uint256 public typhoonProgram;
 
     mapping(address => bool) public isVault;
@@ -34,6 +71,7 @@ contract TyphoonRegistry is ISnip36 {
         veilProgram = program;
         osConfig = os;
         installer = msg.sender;
+        admin = msg.sender;
     }
 
     /// One-time setup. The Veil owner reviews both pins before installing this
@@ -55,6 +93,7 @@ contract TyphoonRegistry is ISnip36 {
     {
         require(encrypted.length > 0, "TY_EMPTY");
         vault = address(new TyphoonVault(pool, veilProgram, msg.sender, agent, viewingCommitment, commitment));
+        ++vaultCount;
         isVault[vault] = true;
         encryptedPolicy[vault] = encrypted;
         emit VaultCreated(vault, msg.sender, agent);
@@ -89,6 +128,10 @@ contract TyphoonRegistry is ISnip36 {
         uint256[] calldata payload = message[Guardrails.HEADER:];
         if (kind <= 2) require(payload[0] == uint160(address(vault)), "TY_ACCOUNT");
         if (kind == 2) require(payload[1] <= type(uint160).max && payload[2] <= type(uint128).max, "TY_DEPOSIT");
+        // Both the message and base block are authenticated by the verifier.
+        // A nonzero height marks every agent action, including registration.
+        if (message[3] != 0) require(message[3] == facts[4], "TY_BASE_BLOCK");
+        require(!agentsPaused || (message[3] == 0 && message[4] == 0), "TY_AGENTS_PAUSED");
         vault.consume(message);
         uint256[] memory forwarded = facts;
         forwarded[2] = veilProgram;

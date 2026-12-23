@@ -50,15 +50,15 @@ fn main() {
 fn run(deployment: &Path, rpc: &Rpc) -> Result<(), String> {
     let t0 = Instant::now();
     let d = Deployment::load(deployment)?;
-    let req: serde_json::Value = serde_json::from_reader(std::io::stdin().take(32768))
+    let req: serde_json::Value = serde_json::from_reader(std::io::stdin().take(65536))
         .map_err(|_| "invalid local proof request")?;
     let data = chain::unhex(req["calldata"].as_str().ok_or("missing calldata")?)?;
     let block = req["block"].as_u64().ok_or("missing block")?;
     let pinned = chain::unhex(req["programHash"].as_str().ok_or("missing programHash")?)?;
-    if data.len() >= 8192
+    if data.len() >= 16384
         || data.get(..4) != Some(&proof2_evm::exec::keccak(b"derive(bytes,uint256[])")[..4])
     {
-        return Err("expected a Typhoon vault derive under 8192 bytes".into());
+        return Err("expected a Typhoon vault derive under 16384 bytes".into());
     }
     let t = Instant::now();
     let (run, rounds) = chain::call_run(rpc, &d, &data, Some(block))?;
@@ -199,7 +199,7 @@ fn run(deployment: &Path, rpc: &Rpc) -> Result<(), String> {
     envelope.extend(&bytes);
     let word_hex = |x: &Word| hx(&x.to_be_bytes::<32>());
 
-    if payload.len() < 21 || payload[0] != poseidon::short_string("TYPHOON_V1") {
+    if payload.len() < 26 || payload[0] != poseidon::short_string("TYPHOON_V2") {
         return Err("invalid Typhoon statement".into());
     }
     let st = json!({

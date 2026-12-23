@@ -1,5 +1,5 @@
 /prover/target/
-/prover/deps/
+/prover/deps
 /contracts/cache/
 /contracts/out/
 /contracts/broadcast/

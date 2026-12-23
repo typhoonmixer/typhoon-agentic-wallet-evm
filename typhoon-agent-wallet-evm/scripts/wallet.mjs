@@ -4,7 +4,7 @@ import { nativeProver } from './native.mjs'
 import { readFileSync } from 'node:fs'
 import * as v from '../vendor/veil/index.js'
 
-export const DOMAIN = v.shortString('TYPHOON_V1')
+export const DOMAIN = v.shortString('TYPHOON_V2')
 export const kinds = ['invalid', 'register_viewing_key', 'deposit', 'private_transfer', 'withdraw']
 export const w = (value) => ({ kind: 'word', value: BigInt(value) })
 export const ws = (value) => ({ kind: 'words', value })
@@ -44,10 +44,10 @@ export function format(x, decimals) {
   return (s.slice(0, -decimals) + '.' + s.slice(-decimals)).replace(/\.?0+$/, '')
 }
 
-// Each limit is an integer in token base units. Explicit zero means unlimited.
+// Each limit is an integer in token base units. Zero blocks positive token spend.
 export function encodePolicy({
   expiry,
-  windowSeconds,
+  windowBlocks,
   maxTransactions,
   allowWithdraw,
   recipients,
@@ -66,7 +66,7 @@ export function encodePolicy({
     !Array.isArray(tokens) ||
     tokens.length < 1 ||
     tokens.length > 4 ||
-    !Number(windowSeconds) ||
+    !Number(windowBlocks) ||
     typeof allowWithdraw !== 'boolean' ||
     (recipients !== null && (!Array.isArray(recipients) || recipients.length > 100))
   )
@@ -74,20 +74,25 @@ export function encodePolicy({
   const rules = tokens.map((t) => [
     checkAddress(t.address),
     bound(t.perTx, 128),
-    bound(t.perWindow, 248),
+    bound(t.perWindow, 128),
   ])
   if (new Set(rules.map((t) => t[0])).size !== tokens.length) throw Error('Duplicate token rule')
+  if (rules.some(([, single, total])=>single>total)) throw Error('Single payment exceeds window cap')
   const slots = rules.flat()
   while (slots.length < 12) slots.push(0n)
   return [
     v.randomFelt(),
+    6n,
     bound(expiry, 64),
-    bound(windowSeconds, 64),
-    bound(maxTransactions, 64),
+    bound(windowBlocks, 64),
+    bound(maxTransactions, 32),
     (allowWithdraw ? 1n : 0n) | (recipients === null ? 0n : 2n),
     BigInt(tokens.length),
     ...slots,
-    ...(recipients ?? []).map(checkAddress),
+    ...Array(15).fill(0n),
+    BigInt(recipients?.length ?? 0),
+    ...(recipients ?? []).flatMap(a=>[checkAddress(a),0n]),
+    0n,
   ]
 }
 const policyKey = (k) => v.word(digest(DOMAIN, v.shortString('POLICY'), k))
@@ -110,7 +115,7 @@ export function decryptPolicy(ciphertext, k, commitment) {
     '0x' +
       Buffer.concat([decipher.update(ciphertext.subarray(12, -16)), decipher.final()]).toString('hex'),
   )
-  if (policyHash(policy) !== commitment || policy.length < 18 || policy.length > 118)
+  if (policyHash(policy) !== commitment || policy.length < 35 || policy.length > 312 || !policy[0] || ![5n,6n,7n].includes(policy[1]))
     throw Error('Invalid policy commitment')
   return policy
 }
@@ -126,50 +131,55 @@ export function createVaultCall(agent, k, policy) {
 
 export function counters(state, chain, vault, k, policy, now) {
   const [salt, ...encrypted] = state
-  if (encrypted.length !== 6) throw Error('Invalid spend state')
+  if (encrypted.length !== 11) throw Error('Invalid spend state')
   const used = encrypted.map((c, i) => c ^ (digest(DOMAIN, chain, vault, k, salt, BigInt(i)) & mask))
-  const epoch = now / policy[2]
-  return !salt || used[0] !== epoch ? [epoch, 0n, 0n, 0n, 0n, 0n] : used
+  return !salt || used[0] < now - now % policy[3] ? Array(11).fill(0n) : used
 }
-export function limits(policy, used, now) {
-  const [_, expiry, period, count, flags, n] = policy
+export function limits(envelope, used, now) {
+  const policy = envelope.slice(1)
+  const [version, expiry, period, count, flags, n] = policy
   const expired = !!expiry && now > expiry
-  const available = count ? count - used[1] : null
+  const available = count ? (count>used[1]?count-used[1]:0n) : null
+  const recipients = flags & 2n ? Array.from({length:Number(policy[33])},(_,i)=>address(policy[34+2*i])) : null
+  const pricedRecipients = recipients?.filter((_,i)=>policy[35+2*i]!==0n)??[]
   const rules = []
   for (let i = 0; i < Number(n); i++) {
     const [token, perTx, perWindow] = policy.slice(6 + i * 3, 9 + i * 3)
-    const spent = used[2 + i],
-      remaining = perWindow ? perWindow - spent : null
-    const cap = perTx && (remaining === null || perTx < remaining) ? perTx : remaining
+    let spent=0n
+    for(let at=2;at<10;at+=2) if(used[at]===token) spent=used[at+1]
+    const remaining = perWindow>spent ? perWindow-spent : 0n
+    const cap = perTx<remaining ? perTx : remaining
     rules.push({
       token: address(token),
       perTx,
       perWindow,
       spent,
       remaining,
-      next: expired || available === 0n ? 0n : cap,
+      next: version===7n || expired || available === 0n ? 0n : cap,
     })
   }
   return {
     expiry,
     expired,
-    windowSeconds: period,
-    resetAt: (now / period + 1n) * period,
+    windowBlocks: period,
+    resetBlock: (now / period + 1n) * period,
     remainingTransactions: available,
     allowWithdraw: !!(flags & 1n),
-    recipients: flags & 2n ? policy.slice(18).map(address) : null,
+    recipients, pricedRecipients, trading: version===7n,
     rules,
   }
 }
 export function preflight(info, kind, token, recipient, amount) {
   if (kind < 3) return
+  if (info.trading) throw Error('TY_TRADING_ENGINE_REQUIRED')
+  if (info.pricedRecipients.includes(address(recipient))) throw Error('TY_TOKEN_NOT_PRICED')
   if (info.expired) throw Error('TY_EXPIRED')
   if (kind === 4 && !info.allowWithdraw) throw Error('TY_WITHDRAW')
   if (info.recipients && !info.recipients.includes(address(recipient))) throw Error('TY_RECIPIENT')
   if (info.remainingTransactions === 0n) throw Error('TY_COUNT')
   const rule = info.rules.find((r) => BigInt(r.token) === token)
   if (!rule) throw Error('TY_TOKEN')
-  if (rule.perTx && amount > rule.perTx) throw Error('TY_PER_TX')
+  if (amount > rule.perTx) throw Error('TY_PER_TX')
   if (rule.remaining !== null && amount > rule.remaining) throw Error('TY_WINDOW')
 }
 
@@ -186,7 +196,7 @@ export async function context(rpc, d, k, signer, role = 0n) {
     pool = checkAddress(d.pool),
     registry = checkAddress(d.registryTyphoon)
   const query = (sig, to = d.vault, args = []) => read(rpc, to, sig, args, reader.tag)
-  const [[reg], [p], [wallet], [key], [seq], [paused], [valid], [commit], state, enc, cfg, base, view] =
+  const [[reg], [p], [wallet], [key], [seq], [paused], [valid], [commit], state, enc, cfg, base, view, [globalPause]] =
     await Promise.all([
       query('registry()'),
       query('pool()'),
@@ -201,6 +211,7 @@ export async function context(rpc, d, k, signer, role = 0n) {
       query('proofConfig()'),
       query('proofConfig()', d.pool),
       reader.viewingPublicKey(vault),
+      query("agentsPaused()", d.registryTyphoon),
     ])
   if (
     reg !== registry ||
@@ -224,20 +235,20 @@ export async function context(rpc, d, k, signer, role = 0n) {
     throw Error('Unexpected vault owner')
   const encrypted = v.concatBytes(enc.slice(2).map(v.word)).slice(0, Number(enc[1]))
   const policy = decryptPolicy(encrypted, k, commit)
-  const used = counters(state, chain, vault, k, policy, reader.timestamp)
+  const used = counters(state, chain, vault, k, policy, reader.block)
   return {
     reader,
     vault,
     chain,
     pool,
     seq,
-    paused: !!paused,
+    paused: !role && (!!paused || !!globalPause),
     registered: !!view,
     role,
     signer,
     k,
     policy,
-    info: limits(policy, used, reader.timestamp),
+    info: limits(policy, used, reader.block),
   }
 }
 
@@ -283,7 +294,7 @@ export async function requestFor(ctx, kind, token, recipient, amount) {
   const data = v.encodeDerive({ ...base, nonce, signature, hints })
   const calldata = v.encodeCall('derive(bytes,uint256[])', [
     bytes(v.hexToBytes(data)),
-    ws(kind >= 3 && !role ? policy : []),
+    ws(role ? [] : [reader.block,...(kind>=3?policy:[])]),
   ])
   return { calldata, block: Number(reader.block) }
 }

@@ -1,5 +1,5 @@
 {
-  "windowSeconds": 86400,
+  "windowBlocks": 86400,
   "expiry": 0,
   "maxTransactions": 5,
   "allowWithdraw": false,

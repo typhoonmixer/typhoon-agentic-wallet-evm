@@ -33,6 +33,19 @@ contract TyphoonVault {
     bytes32 public viewingCommitment;
     uint256 public veilProgram;
     Guardrails.State private state;
+    bytes32[8] private encryptedName;
+    uint64 public guardrailsVersion;
+    uint64 public guardrailsSavedAt;
+    event NameSet();
+
+    function setName(bytes32[8] calldata name) external onlyOwner {
+        encryptedName = name;
+        emit NameSet();
+    }
+
+    function getName() external view returns (bytes32[8] memory) {
+        return encryptedName;
+    }
 
     event Configured(uint256 sequence, address agent, bool paused, bytes32 policyHash);
 
@@ -50,6 +63,8 @@ contract TyphoonVault {
         veilProgram = veilProgram_;
         owner = owner_;
         viewingCommitment = viewingCommitment_;
+        guardrailsVersion = 1;
+        guardrailsSavedAt = uint64(block.timestamp);
         _configure(agent_, false, policyHash_);
     }
 
@@ -63,7 +78,7 @@ contract TyphoonVault {
     }
 
     function _configure(address next, bool stop, bytes32 commitment) private {
-        require(next != address(0) && next != owner && commitment != 0, "TY_CONFIG");
+        require(next != owner && commitment != 0, "TY_CONFIG");
         agent = next;
         paused = stop;
         policyHash = commitment;
@@ -78,14 +93,15 @@ contract TyphoonVault {
         _configure(next, paused, policyHash);
     }
 
-    // A policy replacement starts a new budget. Pausing and rotation preserve it.
+    // Rule changes never erase spending. The next derive reconciles by asset.
     function replacePolicy(address caller, bytes32 commitment) external onlyRegistry {
         require(caller == owner && policyHash != commitment, "TY_POLICY_OWNER");
-        delete state;
+        ++guardrailsVersion;
+        guardrailsSavedAt = uint64(block.timestamp);
         _configure(agent, paused, commitment);
     }
 
-    function spendState() external view returns (uint256, uint256[6] memory) {
+    function spendState() external view returns (uint256, uint256[11] memory) {
         return (state.salt, state.counters);
     }
 
@@ -107,7 +123,7 @@ contract TyphoonVault {
         if (tx.gasprice != 0 || sig.length != 192) return 0xffffffff;
         (uint256 role, uint128 rl, uint128 rh, uint128 sl, uint128 sh, uint8 parity) =
             abi.decode(sig, (uint256, uint128, uint128, uint128, uint128, uint8));
-        if (role > 1 || parity > 1 || (role == 0 && paused)) return 0xffffffff;
+        if (role > 1 || parity > 1 || (role == 0 && (paused || agent == address(0)))) return 0xffffffff;
         (address bridge, uint256 program,) = pool.proofConfig();
         if (bridge != registry || program != veilProgram) return 0xffffffff;
         bytes32 intent =
@@ -117,7 +133,7 @@ contract TyphoonVault {
         bytes32 s = bytes32(uint256(sl) | uint256(sh) << 128);
         if (uint256(s) > 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0) return 0xffffffff;
         address signer = ecrecover(digest, parity + 27, r, s);
-        return signer == (role == 0 ? agent : owner) ? bytes4(0x1626ba7e) : bytes4(0xffffffff);
+        return signer != address(0) && signer == (role == 0 ? agent : owner) ? bytes4(0x1626ba7e) : bytes4(0xffffffff);
     }
 
     function _word(bytes calldata data, uint256 i) private pure returns (uint256) {
@@ -142,7 +158,7 @@ contract TyphoonVault {
         uint256 offset = _word(data, sigIndex);
         require(offset == 32 * (sigIndex + (kind == 1 ? 1 : 2)) && _word(data, offset / 32) == 6, "TY_SIGNATURE");
         uint256 role = _word(data, offset / 32 + 1);
-        require(role == 1 || (role == 0 && !paused), "TY_PAUSED");
+        require(role == 1 || (role == 0 && !paused && agent != address(0)), "TY_PAUSED");
 
         // This is the real deployed Veil derive, with all its issuer, note,
         // signature and hint checks. Decode only after it has succeeded.
@@ -158,7 +174,14 @@ contract TyphoonVault {
         out[2] = Guardrails.DOMAIN;
         out[3] = kind;
         out[4] = sequence;
-        if (role == 0 && kind >= 3) _charge(out, policy, data, key, kind == 4);
+        if (role == 0) {
+            // The EVM proof engine has no NUMBER opcode. Copy the exact height
+            // used here to the verified message. Registry.settle binds it to
+            // the authenticated header's base block before any state change.
+            require(policy.length != 0 && policy[0] > 0 && policy[0] <= type(uint64).max, "TY_BASE_BLOCK");
+            out[5] = policy[0];
+            if (kind >= 3) _charge(out, policy[1:], data, key, kind == 4);
+        }
         for (uint256 i = 2; i < result.length; ++i) out[Guardrails.HEADER + i] = result[i];
     }
 
@@ -166,25 +189,26 @@ contract TyphoonVault {
         private
         view
     {
-        require(keccak256(abi.encode(policy)) == policyHash, "TY_POLICY");
-        uint256[6] memory used;
+        require(policy.length != 0 && policy[0] != 0 && keccak256(abi.encode(policy)) == policyHash, "TY_POLICY");
+        uint256[11] memory used;
         uint256 salt = state.salt;
         if (salt != 0) {
-            for (uint256 i; i < 6; ++i) used[i] = state.counters[i] ^ Guardrails.mask(key, salt, i);
+            for (uint256 i; i < 11; ++i) used[i] = state.counters[i] ^ Guardrails.mask(key, salt, i);
         }
-        out[5] = Guardrails.charge(
-            policy,
+        Guardrails.charge(
+            policy[1:],
             used,
             _word(data, withdrawal ? 2 : 3),
             _word(data, withdrawal ? 3 : 4),
             _word(data, withdrawal ? 4 : 1),
-            withdrawal
+            withdrawal,
+            out[5]
         );
         salt = uint256(keccak256(abi.encode(Guardrails.DOMAIN, sequence, block.timestamp, keccak256(data))))
             & Guardrails.MASK;
         require(salt != 0, "TY_SALT");
         out[6] = salt;
-        for (uint256 i; i < 6; ++i) out[7 + i] = used[i] ^ Guardrails.mask(key, salt, i);
+        for (uint256 i; i < 11; ++i) out[7 + i] = used[i] ^ Guardrails.mask(key, salt, i);
     }
 
     /// Called only after verification. A revert in the pool rolls this back.
@@ -192,9 +216,9 @@ contract TyphoonVault {
         require(message[2] == sequence, "TY_STALE");
         ++sequence;
         if (message[4] != 0) {
-            require(!paused && block.timestamp <= message[3], "TY_DEADLINE");
+            require(!paused && message[3] != 0, "TY_PAUSED");
             state.salt = message[4];
-            for (uint256 i; i < 6; ++i) state.counters[i] = message[5 + i];
+            for (uint256 i; i < 11; ++i) state.counters[i] = message[5 + i];
         }
         if (message[1] == 2) {
             address token = address(uint160(message[Guardrails.HEADER + 1]));

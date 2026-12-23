@@ -92,6 +92,8 @@ async function main(argv) {
     throw Error('Use HTTPS for remote RPCs')
   let path = resolve(dirname(config), deployment)
   let d
+  if (deployment === 'bnb-testnet.json' && !t.load(join(skill, deployment)).v2)
+    throw Error('The bundled BNB registry uses V1. V2 has no public deployment.')
   if (deployment === 'bnb-testnet.json') {
     const base = t.load(join(skill, deployment))
     t.checkAddress(setup.vaultOwner)
@@ -174,8 +176,8 @@ async function main(argv) {
         return {
           token: rule.token,
           decimals,
-          perTx: value(rule.perTx || null),
-          perWindow: value(rule.perWindow || null),
+          perTx: value(rule.perTx),
+          perWindow: value(rule.perWindow),
           spent: value(rule.spent),
           remaining: value(rule.remaining),
           next: paused ? '0' : value(rule.next),

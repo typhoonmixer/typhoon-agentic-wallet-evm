@@ -316,7 +316,7 @@ async function configure(s, d) {
       check(!state['vault-' + name], 'missing prior create')
       const policy = t.encodePolicy({
         expiry: 0,
-        windowSeconds: 86400,
+        windowBlocks: 86400,
         maxTransactions: 2,
         allowWithdraw: true,
         recipients,

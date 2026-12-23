@@ -8,7 +8,7 @@ import {TyphoonVault} from "../src/TyphoonVault.sol";
 
 interface Cheats {
     function expectRevert(bytes calldata) external;
-    function warp(uint256 timestamp) external;
+    function roll(uint256 timestamp) external;
     function prank(address sender) external;
 }
 
@@ -17,9 +17,9 @@ contract PolicyTest {
     uint256[] policy;
 
     function setUp() public {
-        vm.warp(205);
-        policy = new uint256[](19);
-        policy[0] = 12;
+        vm.roll(205);
+        policy = new uint256[](37);
+        policy[0] = 6;
         policy[2] = 100;
         policy[3] = 3;
         policy[4] = 2;
@@ -30,49 +30,50 @@ contract PolicyTest {
         policy[9] = 8;
         policy[10] = 20;
         policy[11] = 30;
-        policy[18] = 42;
+        policy[33] = 1;
+        policy[34] = 42;
     }
 
     function charge(
         uint256[] calldata p,
-        uint256[6] memory state,
+        uint256[11] memory state,
         uint256 token,
         uint256 amount,
         uint256 recipient,
         bool withdraw
-    ) external view returns (uint256[6] memory, uint256) {
-        uint256 deadline = Guardrails.charge(p, state, token, amount, recipient, withdraw);
+    ) external view returns (uint256[11] memory, uint256) {
+        uint256 deadline = Guardrails.charge(p, state, token, amount, recipient, withdraw, block.number);
         return (state, deadline);
     }
 
     function testTokenCapsAndSharedTransactionCount() public {
-        uint256[6] memory s;
+        uint256[11] memory s;
         (s,) = this.charge(policy, s, 7, 10, 42, false);
         vm.expectRevert("TY_WINDOW");
         this.charge(policy, s, 7, 6, 42, false);
         (s,) = this.charge(policy, s, 8, 20, 42, false);
         (s,) = this.charge(policy, s, 7, 5, 42, false);
-        require(s[1] == 3 && s[2] == 15 && s[3] == 20);
+        require(s[1] == 3 && s[3] == 15 && s[5] == 20);
         vm.expectRevert("TY_COUNT");
         this.charge(policy, s, 8, 1, 42, false);
     }
 
     function testExpiryAndWindowRollover() public {
-        uint256[6] memory s;
+        uint256[11] memory s;
         uint256 deadline;
         (s, deadline) = this.charge(policy, s, 7, 10, 42, false);
         require(deadline == 299);
-        vm.warp(300);
+        vm.roll(300);
         policy[1] = 304;
         (s, deadline) = this.charge(policy, s, 7, 10, 42, false);
-        require(deadline == 304 && s[1] == 1 && s[2] == 10 && s[0] == 3);
-        vm.warp(305);
+        require(deadline == 304 && s[1] == 1 && s[3] == 10 && s[0] == 300);
+        vm.roll(305);
         vm.expectRevert("TY_EXPIRED");
         this.charge(policy, s, 7, 1, 42, false);
     }
 
     function testRestrictedOperations() public {
-        uint256[6] memory s;
+        uint256[11] memory s;
         vm.expectRevert("TY_PER_TX");
         this.charge(policy, s, 7, 11, 42, false);
         vm.expectRevert("TY_TOKEN");
@@ -85,8 +86,59 @@ contract PolicyTest {
         this.charge(policy, s, 7, 1, 42, true);
     }
 
+    function testZeroMeansNoSpending() public {
+        uint256[11] memory s;
+        policy[7] = 0;
+        vm.expectRevert("TY_PER_TX");
+        this.charge(policy, s, 7, 1, 42, false);
+    }
+
+    function testRuleOrderAndRemovalPreserveBudget() public {
+        uint256[11] memory s;
+        policy[3] = 0;
+        (s,) = this.charge(policy, s, 7, 10, 42, false);
+        policy[5] = 1;
+        policy[6] = 8;
+        policy[9] = 0;
+        policy[10] = 0;
+        policy[11] = 0;
+        (s,) = this.charge(policy, s, 8, 1, 42, false);
+        require(s[2] == 8 && s[3] == 1 && s[4] == 7 && s[5] == 10);
+        policy[5] = 2;
+        policy[9] = 7;
+        policy[10] = 10;
+        policy[11] = 15;
+        policy[2] = 110;
+        vm.expectRevert("TY_WINDOW");
+        this.charge(policy, s, 7, 6, 42, false);
+        (s,) = this.charge(policy, s, 7, 5, 42, false);
+        require(s[5] == 15 && s[1] == 3);
+    }
+
+    function testNoPaymentWithoutTradingChecksOrPrices() public {
+        uint256[11] memory s;
+        policy[35] = 1;
+        vm.expectRevert("TY_TOKEN_NOT_PRICED");
+        this.charge(policy, s, 7, 1, 42, false);
+        policy[0] = 7;
+        for (uint256 i; i < 32; i++) policy.push(0);
+        vm.expectRevert("TY_TRADING_ENGINE_REQUIRED");
+        this.charge(policy, s, 7, 1, 42, false);
+    }
+
+    function testDuplicateAndInvalidTokenLimits() public {
+        uint256[11] memory s;
+        policy[9] = 7;
+        vm.expectRevert("TY_GUARDRAILS_MALFORMED");
+        this.charge(policy, s, 7, 1, 42, false);
+        policy[9] = 8;
+        policy[8] = 9;
+        vm.expectRevert("TY_GUARDRAILS_MALFORMED");
+        this.charge(policy, s, 7, 1, 42, false);
+    }
+
     function testFuzzPerPayment(uint128 n) public {
-        uint256[6] memory s;
+        uint256[11] memory s;
         if (n == 0) vm.expectRevert("TY_AMOUNT");
         else if (n > 10) vm.expectRevert("TY_PER_TX");
         this.charge(policy, s, 7, n, 42, false);
@@ -174,6 +226,7 @@ contract RoutingTest {
         f[1] = 0x5649525455414c5f534e4f53;
         f[2] = 33;
         f[3] = 0x5649525455414c5f534e4f5330;
+        f[4] = 100;
         f[6] = 22;
         f[7] = 1;
         m = new uint256[](34);
@@ -194,7 +247,7 @@ contract RoutingTest {
         require(vault.sequence() == 1 && salt == 0);
         pool.setFail(false);
         registry.settle(vault, f, m);
-        (uint256 afterSalt, uint256[6] memory spent) = vault.spendState();
+        (uint256 afterSalt, uint256[11] memory spent) = vault.spendState();
         require(vault.sequence() == 2 && afterSalt == 9 && spent[0] == 71);
         vm.expectRevert("TY_STALE");
         registry.settle(vault, f, m);
@@ -208,7 +261,7 @@ contract RoutingTest {
         require(salt == 9 && vault.sequence() == 4);
         registry.replacePolicy(vault, bytes32(uint256(20)), hex"9876");
         (salt,) = vault.spendState();
-        require(salt == 0 && vault.sequence() == 5);
+        require(salt == 9 && vault.sequence() == 5 && vault.guardrailsVersion() == 2);
     }
 
     function testStaleAfterPauseAndResume() public {
@@ -218,9 +271,10 @@ contract RoutingTest {
         registry.settle(vault, f, m);
     }
 
-    function testRejectsExpiredSettlement() public {
-        vm.warp(101);
-        vm.expectRevert("TY_DEADLINE");
+    function testRejectsUnboundProvingHeight() public {
+        m[3] = 101;
+        verifier.proveSnip36("", f, address(vault), m);
+        vm.expectRevert("TY_BASE_BLOCK");
         registry.settle(vault, f, m);
     }
 
@@ -243,6 +297,40 @@ contract RoutingTest {
         bytes32 key = registry.proveSnip36("", f, address(pool), m);
         require(key == registry.statementKey(f, address(pool), m));
         require(registry.proven(key) && registry.verifySnip36("", f, address(pool), m));
+    }
+
+    function testOwnerNameAndAgentRevocation() public {
+        bytes32[8] memory name;
+        name[7] = bytes32(uint256(7));
+        vm.expectRevert("TY_OWNER");
+        vm.prank(address(45));
+        vault.setName(name);
+        vault.setName(name);
+        require(vault.getName()[7] == name[7]);
+        vault.rotateAgent(address(0));
+        require(vault.agent() == address(0));
+        vm.expectRevert("TY_STALE");
+        registry.settle(vault, f, m);
+    }
+
+    function testAdminHandoffAndGlobalPause() public {
+        registry.transferAdmin(address(99));
+        vm.expectRevert("TY_ADMIN");
+        registry.acceptAdmin();
+        vm.prank(address(99));
+        registry.acceptAdmin();
+        vm.expectRevert("TY_ADMIN");
+        registry.setAgentsPaused(true);
+        vm.prank(address(99));
+        registry.setAgentsPaused(true);
+        vm.expectRevert("TY_AGENTS_PAUSED");
+        registry.settle(vault, f, m);
+        require(vault.sequence() == 1);
+        m[3] = 0;
+        m[4] = 0;
+        verifier.proveSnip36("", f, address(vault), m);
+        registry.settle(vault, f, m);
+        require(vault.sequence() == 2);
     }
 
     function testOwnerAndRegistryBoundaries() public {

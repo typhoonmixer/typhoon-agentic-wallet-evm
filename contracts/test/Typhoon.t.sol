@@ -7,6 +7,7 @@ import {TyphoonRegistry} from "../src/TyphoonRegistry.sol";
 import {TyphoonVault} from "../src/TyphoonVault.sol";
 
 interface Cheats {
+    function chainId(uint256 id) external;
     function expectRevert(bytes calldata) external;
     function roll(uint256 timestamp) external;
     function prank(address sender) external;
@@ -292,6 +293,16 @@ contract RoutingTest {
         registry.settle(vault, f, m);
         f[2] = 11;
         vm.expectRevert("TY_PROGRAM");
+        registry.settle(vault, f, m);
+    }
+
+    function testBnbAgentCannotWithdraw() public {
+        vm.chainId(97);
+        m[1] = 4;
+        verifier.proveSnip36("", f, address(vault), m);
+        vm.expectRevert("TY_PRIVATE_ONLY");
+        registry.settle(vault, f, m);
+        m[1] = 3;
         registry.settle(vault, f, m);
     }
 

@@ -1,4 +1,4 @@
 interface:
-  display_name: "Typhoon EVM V2 local tests"
-  short_description: "Test guarded private ERC-20 payments on local Anvil"
-  default_prompt: "Use $typhoon-agent-wallet-evm to check my local test vault and remaining payment limits."
+  display_name: "Typhoon EVM V2 on BNB testnet"
+  short_description: "Send private WBNB transfers on BNB testnet"
+  default_prompt: "Use $typhoon-agent-wallet-evm to check my BNB testnet vault and remaining payment limits."

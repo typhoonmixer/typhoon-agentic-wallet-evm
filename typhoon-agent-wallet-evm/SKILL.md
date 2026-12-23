@@ -1,11 +1,11 @@
 ---
 name: typhoon-agent-wallet-evm
-description: Test a locally provisioned Typhoon EVM V2 payment vault on Anvil using the Typhoon-specific native prover. The existing BNB testnet and Sepolia deployments use V1.
+description: Register a Typhoon V2 vault, shield test WBNB and send private transfers on BNB Chain testnet using local proofs.
 ---
 
-# Typhoon V2 local integration tests
+# Typhoon V2 private transfers on BNB Chain testnet
 
-Use only disposable test accounts on the local development chain. The public deployments, their setup files and the hosted relay use V1. There is no public V2 registry. The native binary runs on Linux x86-64-v3. Keep the sibling prover directory for source builds.
+Use test funds only on chain 97. Download a fresh setup file from the BNB testnet dashboard. The bundled manifest pins the V2 registry and the hosted paymaster sponsors registration, shielding and private transfers. The token is test WBNB at `0xae13d989dac2f0debff460ac112a837c89baa7cd`. Register both sender and recipient vaults before transferring. Agents cannot withdraw publicly on this network. The native binary runs on Linux x86-64-v3. Keep the sibling prover directory for source builds.
 
 ## Connect and inspect
 
@@ -26,7 +26,6 @@ Use the following arguments after `node scripts/typhoon-evm.mjs`.
 | Register | `register` | Registers the committed viewing key once. |
 | Shield | `deposit TOKEN AMOUNT` | Takes ERC-20 funds already held publicly by this vault into Veil. |
 | Pay | `transfer TOKEN RECIPIENT AMOUNT` | Creates a private Veil note for an eligible registered recipient. |
-| Withdraw | `withdraw TOKEN RECIPIENT AMOUNT` | Sends public ERC-20 funds. Token, recipient and amount become public. |
 
 The vault and settlement metadata are visible. Veil can expose the recipient address when opening a channel. Explain this before promising privacy. Run without flags for a read-only preflight. Append `--prove` to produce and verify a proof locally without broadcasting. Append `--send` only for a user-authorized action, amount, chain, recipient and disclosure. It proves and submits the transaction sequence. Never substitute a withdrawal for a private transfer. Never split a refused operation to evade limits.
 

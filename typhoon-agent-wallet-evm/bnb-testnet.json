@@ -1,8 +1,9 @@
 {
+  "v2": true,
   "chain_id": 97,
-  "deploy_block": 150194700,
-  "pool": "0x1e5585f2909c6ff3ebc0fce0a41f706a9bf309eb",
-  "factory": "0x0574dccbbc53ab77ae34575e06054df2327b9231",
+  "deploy_block": 150238421,
+  "pool": "0x41c2848262004eb425a4a5857263557337c7d724",
+  "factory": "0x1341994df9971306286de74f81bf5f41df3c1efb",
   "implementation": "0xceb464254aab52e21cd0334a4c5b8823a9e8d530",
   "admin": "0x2677a17b4a0e4bfe314155b1dbdae5e540a0ce08",
   "dvp": "0x3a7c9f08af16fb0e638295aa654ae77318df332a",
@@ -24,7 +25,7 @@
   "controls": "0x84611c74ba329061d042cb1dd2a747af27ee7814",
   "token1": "0xae13d989dac2f0debff460ac112a837c89baa7cd",
   "universe": [
-    "0x1e5585f2909c6ff3ebc0fce0a41f706a9bf309eb",
+    "0x41c2848262004eb425a4a5857263557337c7d724",
     "0xceb464254aab52e21cd0334a4c5b8823a9e8d530",
     "0x2677a17b4a0e4bfe314155b1dbdae5e540a0ce08",
     "0x3a7c9f08af16fb0e638295aa654ae77318df332a",
@@ -40,7 +41,7 @@
     "0x27b9ef1de232ea5e2dda8d6e51ef33899871d1d8",
     "0x84611c74ba329061d042cb1dd2a747af27ee7814"
   ],
-  "veilProgram": "0x038c4e751e55360d3e00e25b5664f2c48867544c5b614114b3b62763ea5c33e7",
-  "registryTyphoon": "0xc1bb5cf63d1322e9fe5918f67fad4d37e758950d",
-  "typhoonProgram": "0x034add7e4cf6820aa6ed60a211a82fd8d1e5ffca1ef5379313c85dc2e243cf77"
+  "veilProgram": "0x00cac61e5ce2169c1d90527a4fb402ebd3c7e15fbf8c47bc7cc254a0be2a262f",
+  "registryTyphoon": "0xc9ef11b05bf77f3edbcfd56dc1f4e8a78894aaa6",
+  "typhoonProgram": "0x02255b5c3475f9c1225f16ddb3a4934f7cfce47443bec74b3840ed788247d362"
 }

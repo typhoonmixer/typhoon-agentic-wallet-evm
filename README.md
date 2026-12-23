@@ -1,6 +1,8 @@
-# Typhoon EVM V2 development branch
+# Typhoon EVM V2 on BNB Chain testnet
 
-**Local development only.** This branch is incompatible with the existing BNB and Sepolia deployments. Their addresses, transaction logs, and activation scripts refer to V1. Use the [V1 release](https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/1e9128418229b8b19f850627c59d2d44d67aa31e) to reproduce that deployment. V2 has no public registry or hosted paymaster.
+**Test funds only.** The [V2 registry](https://testnet.bscscan.com/address/0xc9ef11b05bf77f3edbcfd56dc1f4e8a78894aaa6) uses a [new Veil pool](deployments/bnb-v2/deployment.json) on chain 97. The hosted relay sponsors registration, shielding test WBNB and private transfers. Agent withdrawals are disabled on chain 97. There is no trading, lending or real-world spending on this network.
+
+Download the [Linux x86-64 skill](typhoon-agent-wallet-evm-linux-x64.tar.gz) and follow [the setup steps](typhoon-agent-wallet-evm/SKILL.md). Use a fresh setup from the dashboard. Existing V1 vaults remain in their own pool and use the [V1 wallet](https://github.com/typhoonmixer/typhoon-agentic-wallet-evm/tree/1e9128418229b8b19f850627c59d2d44d67aa31e). The original bnb-testnet directory contains V1 artifacts. V2 transactions are recorded under bnb-v2.
 
 ## What has been tested
 

@@ -232,6 +232,9 @@ contract TyphoonRegistry is ISnip36 {
         require(verifier.verifySnip36("", facts, address(vault), message), "TY_PROOF");
         uint256 kind = message[1];
         require(kind >= 1 && kind <= 4, "TY_OPERATION");
+        // BNB testnet permits agent registration, shielding and private transfers.
+        // Owner recovery stays available regardless of the agent's policy.
+        if (block.chainid == 97 && kind == 4) require(message[3] == 0 && message[4] == 0, "TY_PRIVATE_ONLY");
         uint256[] calldata payload = message[Guardrails.HEADER:];
         if (kind <= 2) require(payload[0] == uint160(address(vault)), "TY_ACCOUNT");
         if (kind == 2) require(payload[1] <= type(uint160).max && payload[2] <= type(uint128).max, "TY_DEPOSIT");

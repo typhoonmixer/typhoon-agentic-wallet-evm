@@ -93,7 +93,7 @@ async function main(argv) {
   let path = resolve(dirname(config), deployment)
   let d
   if (deployment === 'bnb-testnet.json' && !t.load(join(skill, deployment)).v2)
-    throw Error('The bundled BNB registry uses V1. V2 has no public deployment.')
+    throw Error('Expected the BNB V2 testnet manifest.')
   if (deployment === 'bnb-testnet.json') {
     const base = t.load(join(skill, deployment))
     t.checkAddress(setup.vaultOwner)
@@ -137,6 +137,7 @@ async function main(argv) {
   const signer = v.privateKeySigner(agentKey)
   const ctx = await t.context(rpc, d, k, signer)
   const { reader, seq, info, vault, registered, chain, paused } = ctx
+  if (chain === 97n && action === 'withdraw') throw Error('TY_PRIVATE_ONLY')
   const base = {
     chain,
     vault: d.vault,

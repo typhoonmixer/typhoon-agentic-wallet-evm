@@ -1,0 +1,142 @@
+--- a/crates/circuit_common/src/preprocessed.rs
++++ b/crates/circuit_common/src/preprocessed.rs
+@@ -416,6 +416,18 @@
+         );
+     }
+ 
++    /// A trace of exactly these columns, in this order (proof2-evm: one row chunk of a component's
++    /// preprocessed columns, so that its witness can be generated a chunk of rows at a time).
++    pub fn from_columns(
++        columns: impl IntoIterator<Item = (PreProcessedColumnId, Vec<usize>)>,
++    ) -> Self {
++        let mut trace = Self::default();
++        for (id, column) in columns {
++            trace.push_column(id, column);
++        }
++        trace
++    }
++
+     /// Sorts preprocessed columns by size (ascending), preserving original order for ties.
+     fn sort_by_size(&mut self) {
+         // `IndexMap::sort_by` is a stable sort, so ties keep insertion order.
+--- a/crates/stwo/src/prover/mempool.rs
++++ b/crates/stwo/src/prover/mempool.rs
+@@ -16,8 +16,8 @@
+ pub struct BaseColumnPool<B: ColumnOps<BaseField>> {
+     /// Map from log_size -> stack of available buffers.
+     pools: DashMap<u32, Vec<Col<B, BaseField>>>,
+-    /// The largest log size requested so far: fresh buffers of nearly that size are allocated
+-    /// with room to grow to the next size, so that later larger requests can reuse them.
++    /// The largest log size requested so far ([`Self::release_small_idle`] keeps the idle buffers
++    /// near it).
+     largest_log_size: AtomicU32,
+ }
+ 
+@@ -57,7 +57,7 @@
+     /// requested size (where the backend supports it): its pages are already resident, which the
+     /// pages of a fresh allocation are not.
+     pub fn take_or_alloc(&self, log_size: u32) -> Col<B, BaseField> {
+-        let largest = self.largest_log_size.fetch_max(log_size, Ordering::Relaxed).max(log_size);
++        self.largest_log_size.fetch_max(log_size, Ordering::Relaxed);
+         if let Some(buffer) = self.try_take(log_size) {
+             return buffer;
+         }
+@@ -78,8 +78,8 @@
+                 self.give_back(larger, buffer);
+             }
+         }
+-        // A smaller idle buffer allocated with room to grow (see below), or shortened from a
+-        // larger one, is grown back: its pages are resident or reserved, and nothing is copied.
++        // A smaller idle buffer shortened from a larger one is grown back: its pages are resident
++        // or reserved, and nothing is copied.
+         for smaller in (log_size.saturating_sub(3)..log_size).rev() {
+             if let Some(mut pool) = self.pools.get_mut(&smaller) {
+                 for i in 0..pool.len() {
+@@ -89,15 +89,11 @@
+                 }
+             }
+         }
+-        // Fresh buffers close to the largest size seen are allocated with room for the next
+-        // size: the capacity is only reserved, its pages are not touched before they are used.
+-        let capacity_log_size =
+-            if log_size + 3 >= largest { (log_size + 1).min(largest) } else { log_size };
+-        let mut buffer = Col::<B, BaseField>::zeros(1 << capacity_log_size);
+-        if capacity_log_size > log_size && !buffer.truncate(1 << log_size) {
+-            buffer = Col::<B, BaseField>::zeros(1 << log_size);
+-        }
+-        buffer
++        // A fresh buffer of exactly the size asked for (proof2-evm). This used to reserve room for
++        // the next size when close to the largest size seen, on the premise that the reserved
++        // capacity is not touched before it is used; but `zeros` writes every element, so the room
++        // was resident (measured: 16 fresh 2^21 buffers next to a 2^23 one held 269 MB, not 134).
++        Col::<B, BaseField>::zeros(1 << log_size)
+     }
+ 
+     /// Drops the idle buffers that are more than two log sizes below the largest size requested
+--- a/crates/stwo/src/prover/pcs/mod.rs
++++ b/crates/stwo/src/prover/pcs/mod.rs
+@@ -181,7 +181,9 @@
+                 #[cfg(feature = "parallel")]
+                 {
+                     use rayon::iter::IntoParallelRefMutIterator;
+-                    tree.polynomials.par_iter_mut().for_each(to_stripe);
++                    for batch in tree.polynomials.chunks_mut(COLUMNS_IN_FLIGHT) {
++                        batch.par_iter_mut().for_each(to_stripe);
++                    }
+                 }
+                 #[cfg(not(feature = "parallel"))]
+                 tree.polynomials.iter_mut().for_each(to_stripe);
+@@ -873,14 +875,18 @@
+                 use rayon::iter::{
+                     IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator,
+                 };
+-                coeffs
+-                    .par_iter()
+-                    .zip(domains.par_iter())
+-                    .zip(prefix.par_iter())
+-                    .zip(sourced.par_iter())
+-                    .zip(evals.par_iter_mut())
+-                    .zip(scratch.par_iter_mut())
+-                    .for_each(fill);
++                let n_columns = coeffs.len();
++                for start in (0..n_columns).step_by(COLUMNS_IN_FLIGHT) {
++                    let end = (start + COLUMNS_IN_FLIGHT).min(n_columns);
++                    coeffs[start..end]
++                        .par_iter()
++                        .zip(domains[start..end].par_iter())
++                        .zip(prefix[start..end].par_iter())
++                        .zip(sourced[start..end].par_iter())
++                        .zip(evals[start..end].par_iter_mut())
++                        .zip(scratch[start..end].par_iter_mut())
++                        .for_each(&fill);
++                }
+             }
+             #[cfg(not(feature = "parallel"))]
+             coeffs
+@@ -1085,7 +1091,11 @@
+             rows
+         };
+         #[cfg(feature = "parallel")]
+-        let rows: Vec<Vec<BaseField>> = self.polynomials.par_iter().map(read_rows).collect();
++        let rows: Vec<Vec<BaseField>> = self
++            .polynomials
++            .chunks(COLUMNS_IN_FLIGHT)
++            .flat_map(|batch| batch.par_iter().map(&read_rows).collect::<Vec<_>>())
++            .collect();
+         #[cfg(not(feature = "parallel"))]
+         let rows: Vec<Vec<BaseField>> = self.polynomials.iter().map(read_rows).collect();
+         base_column_pool.release_all_idle();
+@@ -1123,6 +1133,13 @@
+ /// sampled out of domain.
+ const SOURCED_BATCH: usize = 16;
+ 
++/// proof2-evm: the columns a column-parallel pass over a tree (striped commitment, coefficients to
++/// stripe 0, striped decommitment) works on at once. A column holds temporaries the size of a
++/// stripe while it is processed, and the FFTs inside it steal the other columns' tasks, so one
++/// parallel pass over all columns keeps dozens of them in flight (≈ 0.4–0.65 GB on the proof2-evm
++/// outer proof). Every column's result is the same whatever the batch.
++const COLUMNS_IN_FLIGHT: usize = 16;
++
+ /// Whether a column of `domain` keeps only stripe 0 of its extension in a striped
+ /// tree. Small columns keep it whole: some CPU paths read their whole extension.
+ fn keeps_prefix(domain: CircleDomain, log_blowup_factor: u32) -> bool {

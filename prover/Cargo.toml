@@ -1,0 +1,85 @@
+[package]
+name = "typhoon-evm-prover"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native Typhoon SNIP-36 prover for Veil on EVM."
+default-run = "typhoon-evm-prover"
+
+[lib]
+name = "proof2_evm"
+
+[dependencies]
+# Same S-two revision as StarkWare's PROOF2 (starkware-libs/proving @ e0035ffc).
+stwo = { git = "https://github.com/starkware-libs/proving", rev = "e0035ffc8e08da270b8cb4a71f3708af70c2c775", features = ["prover", "parallel"] }
+stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving", rev = "e0035ffc8e08da270b8cb4a71f3708af70c2c775", features = ["prover", "parallel"] }
+num-traits = "0.2"
+hex = "0.4"
+rayon = "1"
+# EVM executor / trace generator (src/exec): 256-bit words, keccak, precompiles 0x01/0x02/0x04/0x05.
+ruint = { version = "1.17", default-features = false, features = ["std"] }
+sha3 = "0.10"
+# Keccak-f[1600] itself (the version sha3 0.10 uses): the Keccak outer prover hashes 4 states per
+# permutation call, lanes written directly (src/p2k_fast.rs).
+keccak = { version = "0.1.6", features = ["simd"] }   # f1600x4: 4 permutations per AVX2 pass
+sha2 = "0.10"
+k256 = { version = "0.13", features = ["ecdsa"] }
+num-bigint = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# PROOF2 recursion + zero knowledge (M12): the EVM AIR proof is verified inside PROOF2's
+# verifier circuit (stark_verifier), which circuit_prover proves with ZK blinding.
+circuits = { git = "https://github.com/starkware-libs/proving", rev = "e0035ffc8e08da270b8cb4a71f3708af70c2c775" }
+circuits-stark-verifier = { git = "https://github.com/starkware-libs/proving", rev = "e0035ffc8e08da270b8cb4a71f3708af70c2c775" }
+circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "e0035ffc8e08da270b8cb4a71f3708af70c2c775", features = ["prover"] }
+circuit-prover = { git = "https://github.com/starkware-libs/proving", rev = "e0035ffc8e08da270b8cb4a71f3708af70c2c775" }
+circuit-verifier = { git = "https://github.com/starkware-libs/proving", rev = "e0035ffc8e08da270b8cb4a71f3708af70c2c775" }
+circuit-serialize = { git = "https://github.com/starkware-libs/proving", rev = "e0035ffc8e08da270b8cb4a71f3708af70c2c775" }
+indexmap = "2"
+
+[dev-dependencies]
+# Reference oracle for the executor (differential tests only; not linked into the prover).
+revm = { version = "43", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+
+# Fastest prover binaries (6-10% over release: link-time optimization inlines across stwo /
+# PROOF2 / this crate; same proofs byte for byte). Slower to build (~4 min from scratch), so it is
+# separate from `release`: cargo build --profile prod --example prove_p2 (-> target/prod/examples/)
+[profile.prod]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+[profile.test]
+opt-level = 3
+
+# Low-memory prover (HANDOFF §4 M19): the provably.fast memory frontier ported to exactly
+# starkware-libs/proving @ e0035ffc (vendor/low-memory-prover/proving-v2.patch, from
+# starknet-innovation/snip-36-prover-backend, Apache-2.0, SHA-256
+# 88132044b4a11cd3369d193d568eaf97d80cd9556b81e1c9445a6fa0d32359d4). It changes how stwo / the
+# circuit prover schedule and free memory, not what they prove (byte-identical proofs). The patched
+# tree deps/proving-lowmem-e0035ffc (gitignored) is made by scripts/setup-low-memory-stwo.sh (a git
+# checkout of e0035ffc + that patch + this repo's vendor/low-memory-prover/proof2-evm-m20.patch,
+# HANDOFF §4 M20: < 3 GB; `git diff` there shows both). Every crate of that revision is patched
+# together. src/p2k_fast.rs (`build_layers_sparse`) and src/p2k_lean.rs (`TraceSource`,
+# `PreProcessedTrace::from_columns`, `into_values`) need it: going back to the stock stwo means
+# removing this section AND restoring the pre-M19 src/p2k.rs, src/p2k_fast.rs (and dropping p2k_lean).
+[patch."https://github.com/starkware-libs/proving"]
+stwo = { path = "deps/proving-lowmem-e0035ffc/crates/stwo" }
+stwo-constraint-framework = { path = "deps/proving-lowmem-e0035ffc/crates/constraint-framework" }
+stwo-air-utils = { path = "deps/proving-lowmem-e0035ffc/crates/air-utils" }
+stwo-air-utils-derive = { path = "deps/proving-lowmem-e0035ffc/crates/air-utils-derive" }
+circuits = { path = "deps/proving-lowmem-e0035ffc/crates/circuits" }
+circuits-stark-verifier = { path = "deps/proving-lowmem-e0035ffc/crates/stark_verifier" }
+circuit-common = { path = "deps/proving-lowmem-e0035ffc/crates/circuit_common" }
+circuit-prover = { path = "deps/proving-lowmem-e0035ffc/crates/circuit_prover" }
+circuit-verifier = { path = "deps/proving-lowmem-e0035ffc/crates/circuit_verifier" }
+circuit-serialize = { path = "deps/proving-lowmem-e0035ffc/crates/circuit_serialize" }
+cairo-air = { path = "deps/proving-lowmem-e0035ffc/crates/cairo-air" }
+stwo-cairo-adapter = { path = "deps/proving-lowmem-e0035ffc/crates/adapter" }
+stwo-cairo-common = { path = "deps/proving-lowmem-e0035ffc/crates/common" }
+stwo-cairo-prover = { path = "deps/proving-lowmem-e0035ffc/crates/prover" }
+stwo-cairo-serialize = { path = "deps/proving-lowmem-e0035ffc/crates/cairo-serialize" }
+stwo-cairo-serialize-derive = { path = "deps/proving-lowmem-e0035ffc/crates/cairo-serialize-derive" }

@@ -1,0 +1,17 @@
+{
+  "name": "typhoon-agent-wallet-evm",
+  "version": "0.1.0",
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.0",
+    "@scure/starknet": "1.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

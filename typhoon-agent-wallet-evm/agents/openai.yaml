@@ -1,0 +1,4 @@
+interface:
+  display_name: "Typhoon Agent Wallet EVM"
+  short_description: "Manage guarded private ERC-20 payments through Veil"
+  default_prompt: "Use $typhoon-agent-wallet-evm to check my EVM vault and remaining payment limits."

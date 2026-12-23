@@ -1,0 +1,130 @@
+{
+  "block": 12251195,
+  "chain_id": 11155111,
+  "os_config_hash": "0x0137dd4e1f64cd07d24f85972fad13606b28d1878ffa0064afab566e0f8916e3",
+  "program": "0x00000016001000004000000000010000000000160000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f00000014000000130000001000000010000000100000000400000004000000140000000500000006000000064dbb4ae31d419cabc251b4b04cfb32e617eac704123df1bb390d6874e7778847",
+  "program_hash": "0x0246338e9426c614bc7de743836f3c383946a9f5b93fc9a33d645f39d1af8e9a",
+  "universe": [
+    {
+      "address": "0x002522fb553a55a7e1335601a978dac43432c400",
+      "code_hash": "0xb561ea40fd3ebf7f66fab278767353d3657ab57652ebb3862c21b3f52c3bc13a",
+      "code_id": 2,
+      "size": 45
+    },
+    {
+      "address": "0x094e659cd3c15b3eb384769e0de54d425c437edf",
+      "code_hash": "0x99c9d35f716b98073e7116cbebb76eacefa0a942f13234f68eb5312d66d7b17d",
+      "code_id": 3,
+      "size": 19467
+    },
+    {
+      "address": "0x10d6d03c9389aadd52f4a4b899c4b50f4d329058",
+      "code_hash": "0x65b758c374bcf236ab118e796b4d4a17f3570b48dda3e8a58f928ba124927929",
+      "code_id": 4,
+      "size": 16288
+    },
+    {
+      "address": "0x176931397ac8e7e3084dcc4eca997197c80e2e3b",
+      "code_hash": "0x2cf89ff69a3afa01ddc1a6e7a60231ba65df7580d8c93eed821d86ecad838b28",
+      "code_id": 5,
+      "size": 23833
+    },
+    {
+      "address": "0x1ca0d9763937e7ae2d4e1ba0e88dd983547ce4ed",
+      "code_hash": "0x706a50f0f24b36221cf1c025dd0694c265b9903a6afa4e416ae40eb65e59c727",
+      "code_id": 6,
+      "size": 1691
+    },
+    {
+      "address": "0x2ca9608119df438c93506a665eadb831747d4ff6",
+      "code_hash": "0x539381094950b5440291bf226769595beb1493ebd0c1bda71f3d4c63e9734ca2",
+      "code_id": 7,
+      "size": 604
+    },
+    {
+      "address": "0x301e64dac4f6ff7c308fe34ce0aec74a0b2ecee3",
+      "code_hash": "0x8d43a3f1d9c27af0821e882993ed44e191d447a09323c086c62f333c5f5c19d3",
+      "code_id": 8,
+      "size": 20555
+    },
+    {
+      "address": "0x35558be800cd6e893bf94ddaab5b033e504d0f7f",
+      "code_hash": "0x706a50f0f24b36221cf1c025dd0694c265b9903a6afa4e416ae40eb65e59c727",
+      "code_id": 9,
+      "size": 1691
+    },
+    {
+      "address": "0x4176013026b7da29cc6ceb21d0dc36167aed9c94",
+      "code_hash": "0x29d0d7fa3f93249000d6872905a7225cd1f17bda7cb906ea6378f093e298ae30",
+      "code_id": 10,
+      "size": 20914
+    },
+    {
+      "address": "0x435a60e51f7bcd8f598124b0b51ffb9b8553681f",
+      "code_hash": "0x706a50f0f24b36221cf1c025dd0694c265b9903a6afa4e416ae40eb65e59c727",
+      "code_id": 11,
+      "size": 1691
+    },
+    {
+      "address": "0x4eddbcaa1bd5f345f014d5ca522ebb7a67872034",
+      "code_hash": "0xf38285dc1a505d6ab9374dbca67989b4a70ece37264a7b158f6302a9508dbdb3",
+      "code_id": 12,
+      "size": 1048
+    },
+    {
+      "address": "0x5170fc3e7ce9375e7e33a524a17d06de10398e5f",
+      "code_hash": "0x2c4783ae02f3296121b4481410a6f56f28c7510bfd512eb07821edfdbf29cc20",
+      "code_id": 13,
+      "size": 24347
+    },
+    {
+      "address": "0x66dd3671e924a69b7537bda5bc98f563d4996850",
+      "code_hash": "0xb18ae922ad2fda9241b731c093d8bb552de30aed084727a090b08824820942b0",
+      "code_id": 14,
+      "size": 23833
+    },
+    {
+      "address": "0x9ff087b6efd900a9389a871db64a6dab1f1c9a23",
+      "code_hash": "0x4c5a1ded9157d0307e8dbe58837b5adc92749ddbdfab3b0e9d725e8f9ef818e8",
+      "code_id": 15,
+      "size": 660
+    },
+    {
+      "address": "0xaa85ca0cd36aec1c675672cbd85a7f5041f24d0a",
+      "code_hash": "0x045d5512bebf98ea232ca33dc1e87f60762d072c494382af7466472e40fa6ff3",
+      "code_id": 16,
+      "size": 19267
+    },
+    {
+      "address": "0xacf11cf2d2bfdd2bd160f3e0f515c6d60c989507",
+      "code_hash": "0x29b7304f1ab436492a91d2d468b306f81f74101fd67bad4628cc405ccdef789e",
+      "code_id": 17,
+      "size": 7580
+    },
+    {
+      "address": "0xb799b4786c17fbf530e3769438e30a5b6a844d51",
+      "code_hash": "0xa49a443a68aac6c72b7d70887f8d901266b130bee5bd19fe3c8d6a8cbe0a34af",
+      "code_id": 18,
+      "size": 1960
+    },
+    {
+      "address": "0xbc00cc6e5e60c4089125f3361cc77cb0dcdb0993",
+      "code_hash": "0x706a50f0f24b36221cf1c025dd0694c265b9903a6afa4e416ae40eb65e59c727",
+      "code_id": 19,
+      "size": 1691
+    },
+    {
+      "address": "0xf0125d62a8dd5ce88bfd3f7c6fc7e47f4c47f234",
+      "code_hash": "0x4d09df6e9d1a27c69b81cbb3f0796f886085fc213c0ba3ed7f74019a22070d84",
+      "code_id": 20,
+      "size": 23432
+    },
+    {
+      "address": "0xf4fa08f3c6e38bfbd98fe43bb4d0d958618c8aa6",
+      "code_hash": "0x971a23d630c57bba6e43e4578e7e7c3f4ac4702a20c51304596f52fc4d2bac7d",
+      "code_id": 21,
+      "size": 22476
+    }
+  ],
+  "vk_root": "0x7d6d37a3f3e4fc67c51a38ecd107d4194c2692e9010c8818c839fff0ab2eda87"
+}

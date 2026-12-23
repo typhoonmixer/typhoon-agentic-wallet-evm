@@ -1,0 +1,10 @@
+/prover/target/
+/prover/deps/
+/contracts/cache/
+/contracts/out/
+/contracts/broadcast/
+node_modules/
+*.env
+*.key
+*.secret.json
+/deployments/local/

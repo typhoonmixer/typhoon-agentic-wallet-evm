@@ -1,0 +1,7 @@
+# stwo picks its AVX2 M31 arithmetic at compile time (`target_feature = "avx2"`, stwo
+# `prover/backend/simd/m31.rs`); without it the generic path runs and proving is ~30% slower.
+# x86-64-v3 = AVX2 + FMA + BMI2 (Intel Haswell 2013+, AMD Zen), so the binaries still run on any
+# modern x86 machine. The proofs are byte-identical (exact field arithmetic; only the
+# instructions differ). Use `-C target-cpu=native` instead to tune for the build machine only.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]

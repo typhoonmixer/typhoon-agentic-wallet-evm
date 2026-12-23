@@ -1,0 +1,4 @@
+[toolchain]
+# Must match starkware-libs/proving @ e0035ffc (stwo uses nightly features).
+channel = "nightly-2026-01-15"
+profile = "minimal"

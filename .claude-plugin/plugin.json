@@ -1,0 +1,16 @@
+{
+  "name": "typhoon-agentic-wallet-evm",
+  "description": "Register a Typhoon vault, shield test WBNB and send guarded private transfers on BNB Chain testnet using local proofs.",
+  "author": {
+    "name": "Typhoon"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/typhoonmixer/typhoon-agentic-wallet-evm",
+  "keywords": [
+    "bnb",
+    "evm",
+    "privacy",
+    "agent-wallet",
+    "payments"
+  ]
+}

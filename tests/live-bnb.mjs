@@ -1,8 +1,9 @@
 // Live agent flow on BNB testnet against deployments/bnb: two vaults; their agents register them,
 // the first agent shields WBNB and sends a guarded private transfer to the second vault. Every
 // derive is proven on this machine; the registry checks the guardrails inside the proof. The
-// deployer relays every transaction (the agents' keys hold no BNB). Resumable: keys stay in the
-// private config directory, public results in deployments/bnb/live.json.
+// agents' keys hold no BNB: the deployer relays every transaction except the last transfer, which
+// the hosted paymaster relays exactly as the skill sends it. Resumable: keys stay in the private
+// config directory, public results in deployments/bnb/live.json.
 //   DEPLOYER_ENV=path/to/.env node tests/live-bnb.mjs
 import assert from 'node:assert/strict'
 import { parseEnv } from 'node:util'
@@ -13,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { secp256k1 } from '../typhoon-agent-wallet-evm/node_modules/@noble/curves/secp256k1.js'
 import * as v from '../typhoon-agent-wallet-evm/vendor/veil/index.js'
 import * as t from '../typhoon-agent-wallet-evm/scripts/wallet.mjs'
+import { sponsored } from '../typhoon-agent-wallet-evm/scripts/bnb.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const d = t.load(root + 'deployments/bnb/deployment.json')
@@ -28,6 +30,7 @@ const WBNB = d.token1
 const AMOUNT = 2n * 10n ** 13n // 0.00002 WBNB shielded
 const PAY = 7n * 10n ** 12n // 0.000007 WBNB paid privately
 const PAY2 = 3n * 10n ** 12n // then 0.000003 more
+const PAY3 = 10n ** 12n // and 0.000001 through the paymaster
 
 const write = (path, obj, mode = 0o644) => writeFileSync(path, t.json(obj) + '\n', { mode })
 const state = existsSync(statePath) ? t.load(statePath) : {}
@@ -105,7 +108,7 @@ async function main() {
     save()
   }
   const user = (x) => ({ vault: state['vault' + x], k: BigInt(keys['k' + x]), signer: v.privateKeySigner(keys['agent' + x]) })
-  async function run(tag, who, kind, recipient, amount) {
+  async function run(tag, who, kind, recipient, amount, paymaster = false) {
     if (state[tag]) return
     const u = user(who)
     const deployment = { ...d, vault: u.vault }
@@ -115,27 +118,35 @@ async function main() {
     const request = await t.requestFor(c, kind, BigInt(WBNB), recipient && BigInt(recipient), amount)
     console.log('Proving', tag, 'at block', request.block)
     const st = t.prove(proofRpc, manifest, request, d.typhoonProgram)
-    const plan = await t.plan(rpc, deployment, kind, c.seq, st)
-    const receipts = await send(tag, plan.txs)
-    state[tag] = { block: st.block_number, txs: receipts.map((r) => r.transactionHash), gas: receipts.map((r) => Number(BigInt(r.gasUsed))) }
+    if (paymaster) {
+      // the skill's own call: the relay checks the statement, sends the loader stores and the settle
+      const hash = await sponsored(rpc, deployment, st, u.signer, c.seq, kind)
+      const r = await req('eth_getTransactionReceipt', hash)
+      state[tag] = { block: st.block_number, relayedBy: 'paymaster', txs: [hash], gas: [Number(BigInt(r.gasUsed))] }
+    } else {
+      const plan = await t.plan(rpc, deployment, kind, c.seq, st)
+      const receipts = await send(tag, plan.txs)
+      state[tag] = { block: st.block_number, txs: receipts.map((r) => r.transactionHash), gas: receipts.map((r) => Number(BigInt(r.gasUsed))) }
+    }
     save()
-    console.log('Settled', tag, state[tag].txs.at(-1))
+    console.log('Settled', tag, state[tag].txs.at(-1), paymaster ? 'through the paymaster' : '')
   }
   await run('registerA', 'A', 1)
   await run('registerB', 'B', 1)
   await run('shieldA', 'A', 2, null, AMOUNT)
   await run('transferAB', 'A', 3, state.vaultB, PAY)
   await run('transferAB2', 'A', 3, state.vaultB, PAY2)
+  await run('transferAB3', 'A', 3, state.vaultB, PAY3, true)
   const spendable = async (x) => {
     const u = user(x)
     const c = await t.context(rpc, { ...d, vault: u.vault }, u.k, u.signer)
     return v.spendableBalance(c.reader, BigInt(u.vault), u.k, BigInt(WBNB))
   }
   const [a, b] = [await spendable('A'), await spendable('B')]
-  assert.equal(a, AMOUNT - PAY - PAY2)
-  assert.equal(b, PAY + PAY2)
+  assert.equal(a, AMOUNT - PAY - PAY2 - PAY3)
+  assert.equal(b, PAY + PAY2 + PAY3)
   const info = (await t.context(rpc, { ...d, vault: state.vaultA }, user('A').k, user('A').signer)).info
-  assert.equal(info.rules[0].spent, PAY + PAY2)
+  assert.equal(info.rules[0].spent, PAY + PAY2 + PAY3)
   state.result = { spendableA: String(a), spendableB: String(b), spentA: String(info.rules[0].spent) }
   save()
   console.log('OK on BNB testnet:', t.json(state.result))

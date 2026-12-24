@@ -64,9 +64,9 @@
     ]
   },
   "result": {
-    "spendableA": "10000000000000",
-    "spendableB": "10000000000000",
-    "spentA": "10000000000000"
+    "spendableA": "9000000000000",
+    "spendableB": "11000000000000",
+    "spentA": "11000000000000"
   },
   "transferAB2": {
     "block": 150270034,
@@ -81,6 +81,16 @@
       4201180,
       14471060,
       1720265
+    ]
+  },
+  "transferAB3": {
+    "block": 150272331,
+    "relayedBy": "paymaster",
+    "txs": [
+      "0x5aed20f5ca39f316f773ed3a37d3696a401a3edb0828936707aab4ed1ee88034"
+    ],
+    "gas": [
+      1720277
     ]
   }
 }

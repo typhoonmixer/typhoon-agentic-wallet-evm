@@ -12,7 +12,7 @@ export async function checkOwnerActions({ req, send, registry, rpc }) {
   const sign = async (target, primaryType, fields, message) => {
     const asFields = (map) => Object.entries(map).map(([name, type]) => ({ name, type }))
     const data = {
-      domain: { name: 'Typhoon', version: '2', chainId: 31337, verifyingContract: target },
+      domain: { name: 'Typhoon', version: '1', chainId: 31337, verifyingContract: target },
       primaryType,
       types: {
         EIP712Domain: asFields({

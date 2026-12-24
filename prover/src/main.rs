@@ -1,4 +1,6 @@
-//! Prove a Typhoon vault derive against a pinned Ethereum block, entirely locally.
+//! Prove a Typhoon agent's Veil derive against a pinned Ethereum block, entirely locally: the
+//! vault's registration, a shield of its public funds, or a guarded private transfer
+//! (`private_transfer_with_compute_derive`, the registry computing the guardrails in the proof).
 //! Read the private call from stdin. Never preview it through eth_call, log it,
 //! or persist a tx.json. Only the public settlement bundle goes to stdout.
 use proof2_evm::chain::{self, Deployment, Rpc, hx};
@@ -27,7 +29,7 @@ fn rss_gb() -> f64 {
 fn main() {
     const USAGE: &str = "Usage: typhoon-evm-prover DEPLOYMENT.json\n\
         Set TYPHOON_EVM_RPC_URL to a node supporting eth_getProof.\n\
-        Pipe one private JSON request with block, calldata and programHash to stdin.\n\
+        Pipe one private JSON request with block, calldata (a Veil pool derive) and programHash to stdin.\n\
         The public settlement bundle goes to stdout. Progress goes to stderr.";
     let args: Vec<String> = std::env::args().collect();
     if matches!(args.get(1).map(String::as_str), Some("-h" | "--help")) {
@@ -55,15 +57,25 @@ fn run(deployment: &Path, rpc: &Rpc) -> Result<(), String> {
     let data = chain::unhex(req["calldata"].as_str().ok_or("missing calldata")?)?;
     let block = req["block"].as_u64().ok_or("missing block")?;
     let pinned = chain::unhex(req["programHash"].as_str().ok_or("missing programHash")?)?;
-    if data.len() >= 16384
-        || data.get(..4) != Some(&proof2_evm::exec::keccak(b"derive(bytes,uint256[])")[..4])
+    // The derives a Typhoon vault's agent signs (its IVeilAccount refuses every other one), under
+    // the state verifier's 8 KB calldata bound.
+    const DERIVES: [&[u8]; 3] = [
+        b"register_viewing_key_derive(uint256,uint256,uint256,uint256,uint256,uint256,uint256[])",
+        b"deposit_derive(uint256,uint256,uint256,uint128,uint128,uint256,uint256,uint256[],uint256[])",
+        b"private_transfer_with_compute_derive(uint256,uint256,uint256,uint256,uint128,uint256,uint256,uint256,uint128,uint128,uint256,uint64,uint256[],uint256[],uint256,uint256[],uint256[])",
+    ];
+    if data.len() >= 8192
+        || !DERIVES.iter().any(|sig| data.get(..4) == Some(&proof2_evm::exec::keccak(sig)[..4]))
     {
-        return Err("expected a Typhoon vault derive under 16384 bytes".into());
+        return Err("expected a Typhoon agent's Veil derive under 8192 bytes".into());
+    }
+    if d.layout != p2::Layout::Compute || d.extension.len() != 2 {
+        return Err("expected Typhoon's compute deployment: layout compute, extension [registry, vault]".into());
     }
     let t = Instant::now();
     let (run, rounds) = chain::call_run(rpc, &d, &data, Some(block))?;
     eprintln!(
-        "[1] block {} ({}): read set {} accounts + {} slots, {} trie nodes ({} B), private input {} of {} B ({:.1} s)",
+        "[1] block {} ({}): read set {} accounts + {} slots, {} trie nodes ({} B), private input {} of {} B ({:.1} s, {} discovery runs)",
         run.header.number,
         hx(&run.header.hash),
         run.accts.len(),
@@ -72,7 +84,8 @@ fn run(deployment: &Path, rpc: &Rpc) -> Result<(), String> {
         run.node_bytes,
         run.input_used,
         p2::CD_CAP,
-        t.elapsed().as_secs_f64()
+        t.elapsed().as_secs_f64(),
+        rounds
     );
 
     // the statement, from PUBLIC data only (what the on-chain verifier rebuilds)
@@ -86,7 +99,7 @@ fn run(deployment: &Path, rpc: &Rpc) -> Result<(), String> {
     let program_hash = p2k_sol::program_hash(&key.root.0, &program);
     if pinned != program_hash {
         return Err(format!(
-            "Typhoon program {} does not match the pinned program",
+            "Typhoon compute program {} does not match the pinned program",
             hx(&program_hash)
         ));
     }
@@ -199,9 +212,6 @@ fn run(deployment: &Path, rpc: &Rpc) -> Result<(), String> {
     envelope.extend(&bytes);
     let word_hex = |x: &Word| hx(&x.to_be_bytes::<32>());
 
-    if payload.len() < 26 || payload[0] != poseidon::short_string("TYPHOON_V2") {
-        return Err("invalid Typhoon statement".into());
-    }
     let st = json!({
         "chain_id": d.chain_id, "pool": hx(&run.pool), "block_number": run.header.number,
         "program_hash": hx(&program_hash), "digest": digest, "discovery_runs": rounds,

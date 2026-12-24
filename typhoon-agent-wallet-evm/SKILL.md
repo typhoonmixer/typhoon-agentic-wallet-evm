@@ -1,11 +1,11 @@
 ---
 name: typhoon-agent-wallet-evm
-description: Register a Typhoon V2 vault, shield test WBNB and send private transfers on BNB Chain testnet using local proofs.
+description: Register a Typhoon vault, shield test WBNB and send guarded private transfers on BNB Chain testnet using local proofs.
 ---
 
-# Typhoon V2 private transfers on BNB Chain testnet
+# Typhoon private transfers on BNB Chain testnet
 
-Use test funds only on chain 97. Download a fresh setup file from the BNB testnet dashboard. The bundled manifest pins the V2 registry and the hosted paymaster sponsors registration, shielding and private transfers. The token is test WBNB at `0xae13d989dac2f0debff460ac112a837c89baa7cd`. Register both sender and recipient vaults before transferring. Agents cannot withdraw publicly on this network. The native binary runs on Linux x86-64-v3. Keep the sibling prover directory for source builds.
+Use test funds only on chain 97. Download a fresh setup file from the BNB testnet dashboard. The bundled manifest pins Typhoon's registry and its Veil pool, and the hosted paymaster sponsors registration, shielding and private transfers. Every transfer is Veil's `private_transfer_with_compute_derive`: the registry checks your owner's guardrails inside the proof, and the vault accepts your key for nothing else (no withdrawal, swap or plain transfer). The token is test WBNB at `0xae13d989dac2f0debff460ac112a837c89baa7cd`. Register both sender and recipient vaults before transferring. The native binary runs on Linux x86-64-v3. Keep the sibling prover directory for source builds.
 
 ## Connect and inspect
 
@@ -29,6 +29,6 @@ Use the following arguments after `node scripts/typhoon-evm.mjs`.
 
 The vault and settlement metadata are visible. Veil can expose the recipient address when opening a channel. Explain this before promising privacy. Run without flags for a read-only preflight. Append `--prove` to produce and verify a proof locally without broadcasting. Append `--send` only for a user-authorized action, amount, chain, recipient and disclosure. It proves and submits the transaction sequence. Never substitute a withdrawal for a private transfer. Never split a refused operation to evade limits.
 
-Serialize payments per vault. A successful payment requires the final settlement receipt. Loader stores and proof registration alone do not move funds. On timeout or partial failure, retain the reported transaction hashes, check receipts and reread status, balance and limits before deciding whether anything remains to do. Do not resubmit an uncertain payment automatically. Report the final transaction hash, amount and destination only to the authorized user.
+Proofs read state with `eth_getProof` at the proven block, and BNB testnet expects the settle within about two minutes. The default proof RPC is ZAN's public endpoint, and the prover waits out its per-second limits. If a proof still fails with `Too Many Requests`, `limit exceeded` or missing historical state, wait a minute and retry. If the owner supplies an endpoint with an API key, use it through `TYPHOON_EVM_PROOF_RPC_URL`. Serialize payments per vault. A successful payment requires the final settlement receipt. Loader stores and proof registration alone do not move funds. On timeout or partial failure, retain the reported transaction hashes, check receipts and reread status, balance and limits before deciding whether anything remains to do. Do not resubmit an uncertain payment automatically. Report the final transaction hash, amount and destination only to the authorized user.
 
 The pool accepts listed assets with eligibility checks. A standard ERC-20 interface alone is insufficient. This skill has no swap, bridge, trading, lending or owner-administration command.

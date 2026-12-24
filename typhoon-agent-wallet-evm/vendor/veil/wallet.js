@@ -113,7 +113,7 @@ export async function sendTransactions(provider, txs, opts = {}) {
         if (gas === undefined) {
             for (let attempt = 0;; attempt++) {
                 try {
-                    const est = BigInt((await provider.request({ method: "eth_estimateGas", params: [{ from, to: tx.to, data: tx.data }] })));
+                    const est = BigInt((await provider.request({ method: "eth_estimateGas", params: [{ from, to: tx.to, data: tx.data, ...(tx.value ? { value: hexq(tx.value) } : {}) }] })));
                     gas = (est * mult) / 100n;
                     break;
                 }

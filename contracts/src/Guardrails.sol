@@ -6,7 +6,7 @@ pragma solidity ^0.8.28;
 library Guardrails {
     uint256 internal constant MASK = type(uint248).max;
     uint256 internal constant HEADER = 16;
-    uint256 internal constant DOMAIN = 0x545950484f4f4e5f5632; // TYPHOON_V2
+    uint256 internal constant DOMAIN = 0x545950484f4f4e; // 'TYPHOON'
 
     struct State {
         uint256 salt;
@@ -160,7 +160,9 @@ library Guardrails {
         if (p[1] != 0 && p[1] < deadline) deadline = p[1];
     }
 
-    function mask(uint256 key, uint256 salt, uint256 index) internal view returns (uint256) {
-        return uint256(keccak256(abi.encode(DOMAIN, block.chainid, address(this), key, salt, index))) & MASK;
+    /// The mask of counter `index` of `vault`'s record: only the viewing key reads it, and each
+    /// write's fresh salt gives fresh masks.
+    function mask(uint256 key, address vault, uint256 salt, uint256 index) internal view returns (uint256) {
+        return uint256(keccak256(abi.encode(DOMAIN, block.chainid, vault, key, salt, index))) & MASK;
     }
 }

@@ -63,15 +63,39 @@ test('registration does not call RPC or expose the viewing key as public calldat
     1,
   )
   assert.equal(request.block, 23)
-  assert.equal(request.calldata.slice(0, 10), v.functionSelector('derive(bytes,uint256[])'))
-  const wrapped = v.decodeArgs(v.hexToBytes(request.calldata.slice(10)), [
-    { kind: 'word' },
-    { kind: 'word' },
-  ])
-  assert.equal(wrapped[0].value, 64n)
+  // the pool's own derive, signed through Veil's account opt-in as the vault's agent
+  assert.equal(request.calldata.slice(0, 10), v.functionSelector(v.deriveSignature('register_viewing_key')))
+  const call = v.decodeDerive(request.calldata)
+  assert.equal(call.name, 'register_viewing_key')
+  assert.equal(call.params.user, 42n)
+  assert.equal(call.signature[0], t.ACCOUNT_AUTH)
+  assert.equal(call.signature[1], 0n)
+  assert.equal(call.signature.length, 7)
   assert.ok(
     !t.createVaultCall(signer.address, k, t.encodePolicy(policy)).includes(v.bytesToHex(v.word(k))),
   )
+})
+test('an agent never signs a withdrawal', async () => {
+  const signer = v.privateKeySigner(v.randomFelt())
+  await assert.rejects(
+    t.requestFor({ signer, chain: 1n, vault: 42n, pool: 52n, role: 0n, seq: 1n, k, reader: { block: 23n }, registered: true }, 4, 1n, 2n, 3n),
+    /TY_PRIVATE_ONLY/,
+  )
+})
+test('a guarded transfer statement must carry exactly the registry record at this sequence', () => {
+  const d = { pool: '0x' + '52'.padStart(40, '0'), vault: '0x' + '2a'.padStart(40, '0'), registryTyphoon: '0x' + '77'.padStart(40, '0'), typhoonProgram: '0x99' }
+  const transfer = Array(21).fill(0n)
+  const nulls = [1n, 5n]
+  const record = [t.DOMAIN, 42n, 3n, 9n, ...Array(11).fill(1n)]
+  const payload = [...transfer, ...nulls, 0x77n, 100n, 15n, 0n, ...record]
+  const st = { pool: d.pool, facts: [0, 0, 0x99, 0, 100, 0, 0, 1, 0].map(String), payload: payload.map(String) }
+  t.checkStatement(d, 3, 3n, st)
+  assert.throws(() => t.checkStatement(d, 3, 4n, st), /Unexpected proven action/)
+  const other = { ...st, payload: [...transfer, ...nulls, 0x78n, 100n, 15n, 0n, ...record].map(String) }
+  assert.throws(() => t.checkStatement(d, 3, 3n, other), /Unexpected proven action/)
+  const appended = { ...st, payload: [...transfer, ...nulls, 0x77n, 100n, 15n, 1n, ...record, 5n].map(String) }
+  assert.throws(() => t.checkStatement(d, 3, 3n, appended), /Unexpected proven action/)
+  assert.throws(() => t.checkStatement(d, 3, 3n, { ...st, facts: [0, 0, 0x98, 0, 100, 0, 0, 1, 0].map(String) }), /Unexpected proof/)
 })
 test('no setup, world-readable setup and unknown flags fail without submitting', () => {
   const dir = mkdtempSync(tmpdir() + '/typhoon-skill-')

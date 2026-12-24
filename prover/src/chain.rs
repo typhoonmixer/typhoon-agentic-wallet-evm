@@ -6,9 +6,10 @@
 //! (`eth_getBlockByNumber`, `eth_getProof`, `eth_getCode`), as the SNIP-36 runner reads Starknet
 //! state from an RPC node.
 //!
-//! The Typhoon CLI uses call_run to execute the vault and the nested Veil
-//! derive locally. Only public code, headers and proofs are requested. The
-//! code table is the sorted Veil universe followed by the shared vault runtime.
+//! The Typhoon CLI uses call_run to execute a Veil derive on the pool locally (an agent's
+//! registration, shield or guarded transfer). Only public code, headers and proofs are requested.
+//! The code table is the sorted Veil universe followed by the extension in order: Typhoon's
+//! registry, then the shared vault runtime (one program for every vault).
 //! JSON-RPC goes through `curl`, so the prover links no TLS stack.
 use crate::exec::{keccak, state, Word};
 use crate::mpt;
@@ -97,6 +98,22 @@ fn back_off(attempt: u32) {
     let _ = attempt;
 }
 
+/// An error answer that only means "slow down": per-second quotas and rate limits (OnFinality
+/// "Too Many Requests", ZAN "cu limit exceeded; Request too fast per second", -32005), and
+/// Alchemy's intermittent "<NETWORK> is not enabled for this app" to calls that succeed when
+/// repeated (measured on Sepolia, 1 in 6).
+fn throttled(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    ["rate limit", "too many requests", "-32005", "limit exceeded", "too fast", "is not enabled for this app"]
+        .iter()
+        .any(|s| lower.contains(s))
+}
+
+/// Rounds of [`Rpc::batch`]: each one resends only the items still unanswered.
+const BATCH_ATTEMPTS: u32 = 12;
+/// Calls per JSON-RPC batch request (providers cap batch sizes).
+const BATCH_MAX: usize = 32;
+
 impl Rpc {
     pub fn new(url: &str) -> Rpc {
         Rpc { transport: Transport::Curl(url.to_string()) }
@@ -161,10 +178,7 @@ impl Rpc {
             };
             if let Some(e) = v.get("error") {
                 let msg = e.to_string();
-                let lower = msg.to_lowercase();
-                // transient: rate limiting; Alchemy intermittently answers "<NETWORK> is not enabled
-                // for this app" to calls that succeed when repeated (measured on Sepolia, 1 in 6)
-                if lower.contains("rate limit") || lower.contains("too many requests") || lower.contains("-32005") || lower.contains("is not enabled for this app") {
+                if throttled(&msg) {
                     last = msg;
                     continue;
                 }
@@ -173,6 +187,86 @@ impl Rpc {
             return Ok(v.get("result").cloned().unwrap_or(Value::Null));
         }
         Err(format!("{method}: {last}"))
+    }
+
+    /// `method` once per `params` entry, in JSON-RPC batches (replies in any order, matched by id).
+    /// Answers already received are kept; items a provider throttles, one by one or as a whole
+    /// batch, are sent again after a pause, so a per-second quota slows the read set down instead of
+    /// failing it (BSC testnet: a node keeps a block's state for about a minute). An item answered
+    /// with any other error, an ambiguous answer (an id repeated or unknown) and a node without
+    /// batches all fall back to one [`call`](Self::call) per item, so a batch never changes a result.
+    pub fn batch(&self, method: &str, params: &[Value]) -> Result<Vec<Value>, String> {
+        let mut results: Vec<Option<Value>> = vec![None; params.len()];
+        let mut last = String::new();
+        for attempt in 0..BATCH_ATTEMPTS {
+            let pending: Vec<usize> = (0..params.len()).filter(|&i| results[i].is_none()).collect();
+            if pending.is_empty() {
+                break;
+            }
+            if attempt > 0 {
+                back_off(attempt.min(3));
+            }
+            for chunk in pending.chunks(BATCH_MAX) {
+                let mut single: Vec<usize> = vec![];
+                if chunk.len() == 1 {
+                    single.push(chunk[0]);
+                } else {
+                    let body: Vec<Value> = chunk
+                        .iter()
+                        .map(|&i| json!({"jsonrpc": "2.0", "id": i, "method": method, "params": &params[i]}))
+                        .collect();
+                    let reply = match self.post(&serde_json::to_string(&body).map_err(|e| e.to_string())?)? {
+                        Ok(r) => r,
+                        Err(e) => {
+                            last = format!("transport error: {e}");
+                            continue;
+                        }
+                    };
+                    match serde_json::from_slice::<Value>(&reply) {
+                        Ok(Value::Array(replies)) => {
+                            let mut fresh: HashMap<usize, Value> = HashMap::new();
+                            let mut ambiguous = false;
+                            for r in replies {
+                                let Some(i) = r["id"].as_u64().map(|i| i as usize).filter(|i| chunk.contains(i)) else {
+                                    ambiguous = true;
+                                    continue;
+                                };
+                                if fresh.contains_key(&i) || single.contains(&i) {
+                                    ambiguous = true;
+                                } else if let Some(e) = r.get("error") {
+                                    if throttled(&e.to_string()) {
+                                        last = e.to_string();
+                                    } else {
+                                        single.push(i);
+                                    }
+                                } else if let Some(v) = r.get("result") {
+                                    fresh.insert(i, v.clone());
+                                } else {
+                                    ambiguous = true;
+                                }
+                            }
+                            if ambiguous {
+                                single = chunk.to_vec();
+                            } else {
+                                for (i, v) in fresh {
+                                    results[i] = Some(v);
+                                }
+                            }
+                        }
+                        Ok(v) if v.get("error").is_some_and(|e| throttled(&e.to_string())) => last = v["error"].to_string(),
+                        // no batches here (or an HTTP error page)
+                        _ => single = chunk.to_vec(),
+                    }
+                }
+                for i in single {
+                    results[i] = Some(self.call(method, params[i].clone())?);
+                }
+            }
+        }
+        if results.iter().any(Option::is_none) {
+            return Err(format!("{method}: {last}"));
+        }
+        Ok(results.into_iter().map(Option::unwrap).collect())
     }
 
     pub fn chain_id(&self) -> Result<u64, String> {
@@ -384,7 +478,37 @@ fn nodes_of(v: &Value, what: &str) -> Result<Vec<Vec<u8>>, String> {
 /// in-proof (`mpt::verify_proof`): the code hash, storage root and slot values are taken from the
 /// proofs, never from the node's summary fields (which are only cross-checked).
 pub fn proof(rpc: &Rpc, a: &Address, keys: &[Word], block: u64, state_root: [u8; 32]) -> Result<AccountProof, String> {
-    let r = rpc.call("eth_getProof", json!([hx(a), keys.iter().map(|k| word_hex(*k)).collect::<Vec<_>>(), block_tag(block)]))?;
+    let r = rpc.call("eth_getProof", proof_params(a, keys, block))?;
+    proof_of(&r, a, keys, state_root)
+}
+
+fn proof_params(a: &Address, keys: &[Word], block: u64) -> Value {
+    json!([hx(a), keys.iter().map(|k| word_hex(*k)).collect::<Vec<_>>(), block_tag(block)])
+}
+
+/// Several `eth_getProof`s through [`Rpc::batch`]: a few round trips instead of one per account (on
+/// a chain with sub-second blocks a node keeps a base block's state for about a minute). Every proof
+/// is checked exactly as [`proof`] checks it.
+pub fn proofs(rpc: &Rpc, reqs: &[(Address, Vec<Word>)], block: u64, state_root: [u8; 32]) -> Result<Vec<AccountProof>, String> {
+    let params: Vec<Value> = reqs.iter().map(|(a, keys)| proof_params(a, keys, block)).collect();
+    let replies = rpc.batch("eth_getProof", &params)?;
+    reqs.iter().zip(replies).map(|((a, keys), r)| proof_of(&r, a, keys, state_root)).collect()
+}
+
+/// Storage values at `block` for discovery: `eth_getStorageAt` through [`Rpc::batch`] (no trie
+/// nodes, so a fraction of eth_getProof's size). Unverified on purpose: the read set they lead to is
+/// then proven by [`proofs`], and every proven value must equal the one discovery used.
+fn storage_values(rpc: &Rpc, reqs: &[(Address, Vec<Word>)], block: u64) -> Result<Vec<Vec<Word>>, String> {
+    let params: Vec<Value> =
+        reqs.iter().flat_map(|(a, keys)| keys.iter().map(move |k| json!([hx(a), word_hex(*k), block_tag(block)]))).collect();
+    let mut values = rpc.batch("eth_getStorageAt", &params)?.into_iter();
+    reqs.iter()
+        .map(|(_, keys)| keys.iter().map(|_| word_of(&values.next().unwrap(), "eth_getStorageAt")).collect())
+        .collect()
+}
+
+
+fn proof_of(r: &Value, a: &Address, keys: &[Word], state_root: [u8; 32]) -> Result<AccountProof, String> {
     let who = hx(a);
     let nodes = nodes_of(&r["accountProof"], "accountProof")?;
     let leaf = mpt::verify_proof(state_root, keccak(a), &nodes).map_err(|e| format!("account proof of {who}: {e}"))?;
@@ -435,9 +559,12 @@ pub fn proof(rpc: &Rpc, a: &Address, keys: &[Word], block: u64, state_root: [u8;
 /// contract whose code a derive may run (the public code table; its code fixes the program hash).
 pub struct Deployment {
     pub chain_id: u64,
-    /// The top-level proof target (the vault), distinct from Veil's pool.
+    /// The proof target: Veil's pool.
     pub pool: Address,
     pub universe: Vec<Address>,
+    /// Typhoon's compute program: the registry, then the proving vault (proof2-evm `chain.rs`).
+    pub extension: Vec<Address>,
+    pub layout: p2::Layout,
 }
 
 impl Deployment {
@@ -460,23 +587,40 @@ impl Deployment {
             .iter()
             .map(|a| address_of(str_of(a, "universe address")?))
             .collect::<Result<Vec<_>, _>>()?;
-        let veil = address_of(str_of(&v["pool"], "pool")?)?;
-        let vault = address_of(str_of(&v["vault"], "vault")?)?;
-        if !universe.contains(&veil) || universe.contains(&vault) || vault == [0;20] || universe.len() > 59 {
-            return Err("expected a Veil pool in universe and a separate Typhoon vault".into());
+        let pool = address_of(str_of(&v["pool"], "pool")?)?;
+        let extension = match v.get("extension") {
+            None | Some(Value::Null) => vec![],
+            Some(x) => x
+                .as_array()
+                .ok_or("deployment: extension is not a list")?
+                .iter()
+                .map(|a| address_of(str_of(a, "extension address")?))
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let layout = match v.get("layout").and_then(Value::as_str) {
+            None | Some("stock") => p2::Layout::Stock,
+            Some("compute") => p2::Layout::Compute,
+            Some(other) => return Err(format!("deployment: unknown layout {other}")),
+        };
+        let unique: BTreeSet<Address> = extension.iter().copied().collect();
+        if !universe.contains(&pool)
+            || unique.len() != extension.len()
+            || extension.iter().any(|a| universe.contains(a) || *a == [0; 20])
+            || universe.len() + extension.len() > 59
+        {
+            return Err("expected the Veil pool in the universe and distinct extension accounts outside it".into());
         }
-        Ok(Deployment { chain_id: u64_of(&v["chain_id"], "chain_id")?, pool: vault, universe })
+        Ok(Deployment { chain_id: u64_of(&v["chain_id"], "chain_id")?, pool, universe, extension, layout })
     }
 }
 
 /// The universe's code at `block`, in address order then vault: the order that fixes the code ids, hence the
 /// program part. Every universe account must have code.
 pub fn universe_codes(rpc: &Rpc, d: &Deployment, block: u64) -> Result<Vec<(Address, Vec<u8>)>, String> {
-    // Keep the vault last so that all vaults with the same runtime share one
-    // program even when their addresses sort differently among the pool contracts.
-    let mut set: BTreeSet<Address> = d.universe.iter().copied().collect();
-    set.remove(&d.pool);
-    let addresses: Vec<_> = set.into_iter().chain(std::iter::once(d.pool)).collect();
+    // The extension after the sorted universe, in order (registry, then the vault), so that all
+    // vaults with the same runtime share one program whatever their addresses.
+    let set: BTreeSet<Address> = d.universe.iter().copied().collect();
+    let addresses: Vec<_> = set.into_iter().chain(d.extension.iter().copied()).collect();
     let mut result = Vec::with_capacity(addresses.len());
     let mut batch_supported = true;
     for chunk in addresses.chunks(8) {
@@ -551,6 +695,7 @@ pub struct ChainRun {
 /// The run of the derive call in `run_dir` (`tx.json`, `prestate.txt`, written by the client in
 /// fork mode at the base block), anchored to that block of the chain `rpc` serves.
 pub fn chain_run(rpc: &Rpc, d: &Deployment, run_dir: &Path) -> Result<ChainRun, String> {
+    p2::set_layout(d.layout);
     let read = |f: &str| std::fs::read_to_string(run_dir.join(f)).map_err(|e| format!("{}/{f}: {e}", run_dir.display()));
     let (env, tx, expected) = state::load_tx_json(&read("tx.json")?, 1_000_000_000);
     let pre = state::State::from_prestate_txt(&read("prestate.txt")?);
@@ -624,9 +769,13 @@ fn anchored_run(
     // the read set's proofs from the node, each checked against the header's state root
     let mut aproofs = vec![];
     let mut sproofs = vec![];
-    for (sid, (a, c)) in accts.iter().enumerate() {
-        let keys: Vec<Word> = slots.iter().filter(|s| s.0 as usize == sid).map(|s| s.1).collect();
-        let pr = proof(rpc, a, &keys, b, header.state_root)?;
+    let reqs: Vec<(Address, Vec<Word>)> = accts
+        .iter()
+        .enumerate()
+        .map(|(sid, (a, _))| (*a, slots.iter().filter(|s| s.0 as usize == sid).map(|s| s.1).collect()))
+        .collect();
+    let fetched = proofs(rpc, &reqs, b, header.state_root)?;
+    for ((sid, (a, c)), pr) in accts.iter().enumerate().zip(fetched) {
         let want = match code_of.get(a) {
             Some(code) => keccak(code),
             None => keccak(&[]),
@@ -708,12 +857,11 @@ pub fn discover_storage(
         if missing.is_empty() {
             return Ok((known, r, round));
         }
-        for (a, keys) in missing {
-            let keys: Vec<Word> = keys.into_iter().collect();
-            let pr = proof(rpc, &a, &keys, header.number, header.state_root)?;
-            let m = known.entry(a).or_default();
-            for (k, v, _) in pr.slots {
-                m.insert(k, v);
+        let reqs: Vec<(Address, Vec<Word>)> = missing.into_iter().map(|(a, keys)| (a, keys.into_iter().collect())).collect();
+        for ((a, keys), values) in reqs.iter().zip(storage_values(rpc, &reqs, header.number)?) {
+            let m = known.entry(*a).or_default();
+            for (k, v) in keys.iter().zip(values) {
+                m.insert(*k, v);
             }
         }
     }
@@ -747,6 +895,7 @@ pub fn revert_reason(r: &crate::exec::ExecResult) -> String {
 /// the same output), the read set's proofs, the block-anchored world. Returns the run and the
 /// number of discovery runs.
 pub fn call_run(rpc: &Rpc, d: &Deployment, data: &[u8], block: Option<u64>) -> Result<(ChainRun, usize), String> {
+    p2::set_layout(d.layout);
     let chain = rpc.chain_id()?;
     if chain != d.chain_id {
         return Err(format!("chain id: node {chain}, deployment {}", d.chain_id));
@@ -794,10 +943,71 @@ mod tests {
             }).collect();
             Ok(serde_json::to_string(&replies).unwrap())
         });
-        let deployment = Deployment { chain_id: 97, pool: [1;20], universe: (2..17).rev().map(|i| [i;20]).collect() };
+        let deployment = Deployment { chain_id: 97, pool: [2;20], universe: (2..17).rev().map(|i| [i;20]).collect(), extension: vec![[1;20]], layout: p2::Layout::Compute };
         let result = universe_codes(&rpc, &deployment, 97).unwrap();
         let expected: Vec<_> = (2..17).chain([1]).map(|i| ([i;20], vec![i;20])).collect();
         assert_eq!(result, expected);
+    }
+
+    /// A per-second quota (ZAN's answer, verbatim) throttles part of a batch: the answers received
+    /// are kept and only the throttled items are sent again.
+    #[test]
+    fn batch_resends_only_throttled_items() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Vec<u64>>::new()));
+        let log = sent.clone();
+        let rpc = Rpc::with_post(move |s| {
+            let req: Vec<Value> = serde_json::from_str(s).unwrap();
+            let ids: Vec<u64> = req.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+            let first = log.borrow().is_empty();
+            log.borrow_mut().push(ids);
+            let replies: Vec<Value> = req.iter().map(|r| {
+                let i = r["id"].as_u64().unwrap();
+                if first && i % 2 == 1 {
+                    json!({"jsonrpc":"2.0","id":i,"error":{"code":-32011,"message":"cu limit exceeded; Request too fast per second. Please visit https://zan.top/ and register to unlock more."}})
+                } else {
+                    json!({"jsonrpc":"2.0","id":i,"result":r["params"][1]})
+                }
+            }).collect();
+            Ok(serde_json::to_string(&replies).unwrap())
+        });
+        let params: Vec<Value> = (0..5).map(|i| json!(["0x01", format!("0x{i}"), "latest"])).collect();
+        let got = rpc.batch("eth_getStorageAt", &params).unwrap();
+        assert_eq!(got, (0..5).map(|i| json!(format!("0x{i}"))).collect::<Vec<_>>());
+        assert_eq!(*sent.borrow(), vec![vec![0, 1, 2, 3, 4], vec![1, 3]]);
+    }
+
+    /// A whole batch refused for its rate (OnFinality's answer) is sent again after a pause.
+    #[test]
+    fn batch_waits_out_a_throttled_batch() {
+        let n = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = n.clone();
+        let rpc = Rpc::with_post(move |s| {
+            count.set(count.get() + 1);
+            if count.get() == 1 {
+                return Ok(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32029,"message":"Too Many Requests, Please apply an OnFinality API key or contact us to receive a higher rate limit"}}).to_string());
+            }
+            let req: Vec<Value> = serde_json::from_str(s).unwrap();
+            Ok(Value::Array(req.iter().rev().map(|r| json!({"jsonrpc":"2.0","id":r["id"],"result":r["params"][0]})).collect()).to_string())
+        });
+        let params: Vec<Value> = (0..3).map(|i| json!([i])).collect();
+        assert_eq!(rpc.batch("m", &params).unwrap(), vec![json!(0), json!(1), json!(2)]);
+        assert_eq!(n.get(), 2);
+    }
+
+    /// Any other error answer is the node's real answer: the item is asked alone, and that error is
+    /// the result (here: a node that serves proofs for the latest block only).
+    #[test]
+    fn batch_reports_a_real_error() {
+        let rpc = Rpc::with_post(|s| {
+            let req: Value = serde_json::from_str(s).unwrap();
+            let err = json!({"code":-32602,"message":"distance to target block exceeds maximum proof window"});
+            if let Value::Array(req) = req {
+                return Ok(Value::Array(req.iter().map(|r| if r["id"] == 1 { json!({"jsonrpc":"2.0","id":1,"error":err}) } else { json!({"jsonrpc":"2.0","id":r["id"],"result":"0x0"}) }).collect()).to_string());
+            }
+            Ok(json!({"jsonrpc":"2.0","id":1,"error":err}).to_string())
+        });
+        let e = rpc.batch("eth_getProof", &[json!([0]), json!([1]), json!([2])]).unwrap_err();
+        assert!(e.contains("maximum proof window"), "{e}");
     }
 
     #[test]
@@ -811,7 +1021,7 @@ mod tests {
             assert_eq!(req["params"][1], "0x7b");
             Ok(json!({"jsonrpc":"2.0","id":1,"result":"0x42"}).to_string())
         });
-        let deployment = Deployment { chain_id: 97, pool: [1;20], universe: vec![[2;20]] };
+        let deployment = Deployment { chain_id: 97, pool: [2;20], universe: vec![[2;20]], extension: vec![[1;20]], layout: p2::Layout::Compute };
         assert_eq!(universe_codes(&rpc, &deployment, 123).unwrap(),
                    vec![([2;20], vec![0x42]), ([1;20], vec![0x42])]);
     }

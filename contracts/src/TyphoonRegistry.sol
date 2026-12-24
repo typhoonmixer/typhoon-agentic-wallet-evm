@@ -1,42 +1,73 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {IVeil, ISnip36} from "./IVeil.sol";
+import {IVeil, IVeilComputeTarget} from "./IVeil.sol";
 import {TyphoonVault} from "./TyphoonVault.sol";
 import {OwnerAuthorization} from "./OwnerAuthorization.sol";
 import {TyphoonVaultFactory} from "./TyphoonVaultFactory.sol";
 import {Guardrails} from "./Guardrails.sol";
 
-/// Vault factory and SNIP-36 verifier adapter for one Veil pool.
-/// Ordinary Veil calls keep their original verifier and program. Typhoon
-/// calls prove an outer vault derive containing the exact Veil payload, then
-/// consume the vault sequence and settle on Veil in the same transaction.
-contract TyphoonRegistry is ISnip36 {
+/// Typhoon on an EVM Veil pool, as on Starknet's STRK20: the registry is the pool's
+/// compute-and-invoke target. An agent's private transfer is Veil's
+/// `private_transfer_with_compute_derive` with this registry as target:
+///
+///   derive (inside the proof)   the pool calls `privacyCompute` with the transfer it proves —
+///                               THE GUARDRAILS DERIVE: identity, policy commitment, spend record,
+///                               every rule — and binds the next encrypted record into the payload;
+///   settle (on-chain)           the pool applies the transfer, then calls
+///                               `privacyInvokeWithComputation`, which writes that record. A stale
+///                               record or the brake reverts the transfer with it.
+///
+/// The vault (an IVeilAccount) honors its agent's key only for that derive with this registry as
+/// target, and for registering and shielding. The pool keeps its own verifier and program; its
+/// owner pins Typhoon's compute program (the pool's universe plus this registry and the shared
+/// vault runtime) with `setProgramAllowed`.
+contract TyphoonRegistry is IVeilComputeTarget {
     IVeil public immutable pool;
-    ISnip36 public immutable verifier;
-    uint256 public immutable veilProgram;
-    uint256 public immutable osConfig;
-    address public immutable installer;
+    TyphoonVaultFactory public immutable factory;
     address public admin;
     address public pendingAdmin;
     bool public agentsPaused;
     uint64 public vaultCount;
-    TyphoonVaultFactory public immutable factory;
     mapping(address => address) public vaultOf;
+    mapping(address => bool) public isVault;
+    mapping(address => bytes) public encryptedPolicy;
     mapping(address => bytes32[]) private encryptedContacts;
+
+    uint256 private constant MASK250 = (uint256(1) << 250) - 1;
+    /// Veil's identity key domain (IVeilCompute.sol): keccak(abi.encode(tag, sender, viewing key,
+    /// target)) mod 2^250, computed by the pool from the sender it proves.
+    uint256 private constant VEIL_IDENTITY_KEY = 0x5645494c5f4944454e544954595f4b4559; // 'VEIL_IDENTITY_KEY'
+    /// The guardrails derive's result: [DOMAIN, vault, sequence, salt, 11 masked counters].
+    uint256 public constant RESULT_LEN = 15;
+
     bytes32 private constant CREATE_TYPE = keccak256(
         "CreateVault(address owner,address linkedWallet,address agent,bytes32 viewingCommitment,bytes32 policyCommitment,bytes32[8] name,bytes encrypted,uint256 nonce)"
     );
     bytes32 private constant POLICY_TYPE =
         keccak256("SetGuardrails(address vault,bytes32 commitment,bytes encrypted,bytes32[] contacts,uint64 version)");
+
     event GuardrailsUpdated(address indexed vault, uint64 version);
     event AdminProposed(address indexed next);
     event AdminChanged(address indexed previous, address indexed next);
     event AgentPauseChanged(bool paused);
+    event VaultCreated(address indexed vault, address indexed owner, address indexed agent);
+    event Settled(address indexed vault, uint256 sequence);
+
     modifier onlyAdmin() {
         require(msg.sender == admin, "TY_ADMIN");
         _;
     }
+
+    constructor(IVeil pool_) {
+        (address verifier, uint256 program, uint256 os) = pool_.proofConfig();
+        require(verifier.code.length > 0 && program != 0 && os != 0, "TY_BASE");
+        pool = pool_;
+        factory = new TyphoonVaultFactory(pool_);
+        admin = msg.sender;
+    }
+
+    // ───────────────────────────── administration ─────────────────────────────
 
     function transferAdmin(address next) external onlyAdmin {
         // Zero cancels an outstanding handoff.
@@ -58,46 +89,14 @@ contract TyphoonRegistry is ISnip36 {
         delete pendingAdmin;
     }
 
+    /// The brake: no agent transfer is proven or settles while it is on (a proof made before it
+    /// settles only after it is released). Owners keep their own signature over their vaults.
     function setAgentsPaused(bool stop) external onlyAdmin {
         agentsPaused = stop;
         emit AgentPauseChanged(stop);
     }
 
-    uint256 public typhoonProgram;
-
-    mapping(address => bool) public isVault;
-    mapping(address => bytes) public encryptedPolicy;
-    bytes32 private activeStatement;
-    bool private busy;
-
-    event VaultCreated(address indexed vault, address indexed owner, address indexed agent);
-    event ProgramPinned(uint256 program);
-    event Settled(address indexed vault, uint256 sequence, uint256 kind);
-
-    constructor(IVeil pool_) {
-        (address original, uint256 program, uint256 os) = pool_.proofConfig();
-        require(original.code.length > 0 && program != 0 && os != 0, "TY_BASE");
-        pool = pool_;
-        factory = new TyphoonVaultFactory(pool_, program);
-        verifier = ISnip36(original);
-        veilProgram = program;
-        osConfig = os;
-        installer = msg.sender;
-        admin = msg.sender;
-    }
-
-    /// One-time setup. The Veil owner reviews both pins before installing this
-    /// registry as verifier. There is no mutable program administration.
-    function pin(uint256 program) external {
-        require(msg.sender == installer && typhoonProgram == 0, "TY_INSTALLER");
-        require(program != 0 && program != veilProgram, "TY_PROGRAM");
-        typhoonProgram = program;
-        emit ProgramPinned(program);
-    }
-
-    function proofConfig() external view returns (address, uint256, uint256) {
-        return (address(verifier), typhoonProgram, osConfig);
-    }
+    // ───────────────────────────── vaults and guardrails ─────────────────────────────
 
     function createVault(address agent, bytes32 viewingCommitment, bytes32 commitment, bytes calldata encrypted)
         external
@@ -212,81 +211,80 @@ contract TyphoonRegistry is ISnip36 {
         emit GuardrailsUpdated(address(vault), vault.guardrailsVersion());
     }
 
-    function settle(TyphoonVault vault, uint256[] calldata facts, uint256[] calldata message) external {
-        require(!busy && isVault[address(vault)], "TY_VAULT");
-        busy = true;
-        require(message.length >= Guardrails.HEADER + 10 && message[0] == Guardrails.DOMAIN, "TY_MESSAGE");
+    // ───────────────────────────── the guardrails derive / settle ─────────────────────────────
+
+    /// THE GUARDRAILS DERIVE. Veil's pool calls it only inside the proof of a
+    /// `private_transfer_with_compute_derive` whose target is this registry (as STRK20 calls
+    /// `privacy_compute`), before anything else. Its inputs are the proof's private witness; only
+    /// the returned record becomes public. The token, amount and recipient are the transfer the
+    /// pool proves — not a declaration — and `blockNumber` is the proof's base block (the settle
+    /// requires it). No CALLER, NUMBER or state writes: the proof system has none.
+    ///   data = [vault, viewing key, policy envelope: blinding word ++ Cairo policy words]
+    /// 1. the pool's identity key binds the claimed vault and key to the transfer's sender;
+    /// 2. the policy is the vault's committed one, the key its committed viewing key;
+    /// 3. every rule is enforced on the transfer against the decrypted record;
+    /// 4. the next record is returned masked under a fresh salt, for the settle to write.
+    function privacyCompute(
+        uint256 identityKey,
+        uint256 token,
+        uint256 amount,
+        uint256 recipient,
+        uint256 blockNumber,
+        uint256[] calldata data
+    ) external view returns (uint256[] memory out) {
+        require(tx.gasprice == 0, "TY_DERIVE_ONLY_IN_PROOF");
+        require(!agentsPaused, "TY_AGENTS_PAUSED");
+        require(data.length >= 3 && data[0] <= type(uint160).max, "TY_COMPUTE_DATA");
+        address vault = address(uint160(data[0]));
+        require(isVault[vault], "TY_VAULT");
+        uint256 key = data[1];
+        // 1. A proof for any other sender cannot touch this vault's record.
         require(
-            typhoonProgram != 0 && facts.length == 9 && facts[2] == typhoonProgram && facts[6] == osConfig, "TY_PROGRAM"
+            identityKey == uint256(keccak256(abi.encode(VEIL_IDENTITY_KEY, vault, key, address(this)))) & MASK250,
+            "TY_IDENTITY"
         );
-        require(
-            facts[0] == 0x50524f4f4632 && facts[1] == 0x5649525455414c5f534e4f53
-                && facts[3] == 0x5649525455414c5f534e4f5330 && facts[7] == 1,
-            "TY_FACTS"
-        );
-        (address configured, uint256 program, uint256 os) = pool.proofConfig();
-        require(configured == address(this) && program == veilProgram && os == osConfig, "TY_POOL_CONFIG");
-        // Snip36Verifier authenticates the entire payload, target, chain,
-        // timestamp, state root and program. Veil itself checks the base block
-        // hash and age below. No caller-supplied payload substitution.
-        require(verifier.verifySnip36("", facts, address(vault), message), "TY_PROOF");
-        uint256 kind = message[1];
-        require(kind >= 1 && kind <= 4, "TY_OPERATION");
-        // BNB testnet permits agent registration, shielding and private transfers.
-        // Owner recovery stays available regardless of the agent's policy.
-        if (block.chainid == 97 && kind == 4) require(message[3] == 0 && message[4] == 0, "TY_PRIVATE_ONLY");
-        uint256[] calldata payload = message[Guardrails.HEADER:];
-        if (kind <= 2) require(payload[0] == uint160(address(vault)), "TY_ACCOUNT");
-        if (kind == 2) require(payload[1] <= type(uint160).max && payload[2] <= type(uint128).max, "TY_DEPOSIT");
-        // Both the message and base block are authenticated by the verifier.
-        // A nonzero height marks every agent action, including registration.
-        if (message[3] != 0) require(message[3] == facts[4], "TY_BASE_BLOCK");
-        require(!agentsPaused || (message[3] == 0 && message[4] == 0), "TY_AGENTS_PAUSED");
-        vault.consume(message);
-        uint256[] memory forwarded = facts;
-        forwarded[2] = veilProgram;
-        forwarded[8] = pool.messageHash(payload);
-        activeStatement = keccak256(abi.encode(forwarded, payload));
-        if (kind == 1) pool.registerViewingKeySettle(forwarded, payload, "");
-        else if (kind == 2) pool.depositSettle(forwarded, payload, "");
-        else if (kind == 3) pool.privateTransferSettle(forwarded, payload, "");
-        else pool.withdrawSettle(forwarded, payload, "");
-        delete activeStatement;
-        if (kind == 2) vault.finishDeposit(address(uint160(payload[1])));
-        emit Settled(address(vault), message[2], kind);
-        busy = false;
+        (
+            uint256 seq,
+            bytes32 policyHash,
+            bytes32 viewingCommitment,
+            address agent,
+            bool paused,
+            uint256 salt,
+            uint256[11] memory counters
+        ) = TyphoonVault(vault).computeState();
+        // 2. The exact committed key: masks are computed from it.
+        require(keccak256(abi.encode(key)) == viewingCommitment, "TY_VIEWING_KEY");
+        require(!paused && agent != address(0), "TY_PAUSED");
+        uint256[] calldata policy = data[2:];
+        require(policy[0] != 0 && keccak256(abi.encode(policy)) == policyHash, "TY_POLICY");
+        // 3. The record so far (zero before the first transfer), then every rule.
+        uint256[11] memory used;
+        if (salt != 0) {
+            for (uint256 i; i < 11; ++i) used[i] = counters[i] ^ Guardrails.mask(key, vault, salt, i);
+        }
+        Guardrails.charge(policy[1:], used, token, amount, recipient, false, blockNumber);
+        // 4. A salt never used for this vault (the sequence moves on with every write).
+        uint256 next =
+            uint256(keccak256(abi.encode(Guardrails.DOMAIN, vault, seq, identityKey, blockNumber, token, amount, recipient)))
+                & Guardrails.MASK;
+        require(next != 0, "TY_SALT");
+        out = new uint256[](RESULT_LEN);
+        (out[0], out[1], out[2], out[3]) = (Guardrails.DOMAIN, uint160(vault), seq, next);
+        for (uint256 i; i < 11; ++i) out[4 + i] = used[i] ^ Guardrails.mask(key, vault, next, i);
     }
 
-    /// Only the configured pool, while settling the exact nested message,
-    /// can consume a guarded approval. All ordinary proofs use the old verifier.
-    function verifySnip36(bytes calldata proof, uint256[] calldata facts, address from, uint256[] calldata payload)
-        external
-        view
-        returns (bool)
-    {
-        if (
-            msg.sender == address(pool) && from == msg.sender && activeStatement != 0 && proof.length == 0
-                && activeStatement == keccak256(abi.encode(facts, payload))
-        ) return true;
-        return verifier.verifySnip36(proof, facts, from, payload);
-    }
-
-    function statementKey(uint256[] calldata facts, address from, uint256[] calldata payload)
-        external
-        view
-        returns (bytes32)
-    {
-        return verifier.statementKey(facts, from, payload);
-    }
-
-    function proven(bytes32 key) external view returns (bool) {
-        return verifier.proven(key);
-    }
-
-    function proveSnip36(bytes calldata proof, uint256[] calldata facts, address from, uint256[] calldata payload)
-        external
-        returns (bytes32)
-    {
-        return verifier.proveSnip36(proof, facts, from, payload);
+    /// The settle's half: the pool calls it after applying the proven transfer, with exactly the
+    /// record the derive computed (anything appended is refused). Writes it through the vault's
+    /// compare-and-swap on the sequence, so two proofs from one record cannot both settle. Refused
+    /// while the brake is on.
+    function privacyInvokeWithComputation(uint256[] calldata data) external {
+        require(msg.sender == address(pool), "TY_NOT_POOL");
+        require(!agentsPaused, "TY_AGENTS_PAUSED");
+        require(data.length == RESULT_LEN && data[0] == Guardrails.DOMAIN, "TY_RESULT");
+        require(data[1] <= type(uint160).max && isVault[address(uint160(data[1]))], "TY_VAULT");
+        uint256[11] memory counters;
+        for (uint256 i; i < 11; ++i) counters[i] = data[4 + i];
+        TyphoonVault(address(uint160(data[1]))).consume(data[2], data[3], counters);
+        emit Settled(address(uint160(data[1])), data[2]);
     }
 }

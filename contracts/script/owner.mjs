@@ -21,16 +21,14 @@ async function main() {
     if (!url || !/^0x[0-9a-fA-F]{64}$/.test(typhoonProgram))
       throw Error('Set the RPC and expected program hash')
     const rpc = v.httpRpc(url)
-    const [bridge, veilProgram, os] = await t.read(rpc, d.pool, 'proofConfig()')
-    const [verifier, program, os2] = await t.read(rpc, registryTyphoon, 'proofConfig()')
+    // The pool keeps its verifier and program; Typhoon's compute program is allowed beside it.
+    const [verifier, veilProgram] = await t.read(rpc, d.pool, 'proofConfig()')
+    const [allowed] = await t.read(rpc, d.pool, 'programAllowed(uint256)', [BigInt(typhoonProgram)])
     const [pool] = await t.read(rpc, registryTyphoon, 'pool()')
     if (
       BigInt(await rpc.request('eth_chainId', [])) !== BigInt(d.chain_id) ||
       pool !== t.checkAddress(d.pool) ||
-      bridge !== registry ||
-      !program ||
-      program !== BigInt(typhoonProgram) ||
-      os2 !== os ||
+      allowed !== 1n ||
       verifier !== t.checkAddress(d.snip36_verifier)
     )
       throw Error('Registry, verifier, program or pool mismatch')
@@ -75,7 +73,7 @@ async function main() {
       t.checkAddress(arg)
       const d = { ...t.load(resolve(dir, 'pending.json')), vault: arg }
       await t.context(v.httpRpc(s.rpcUrl), d, k, v.privateKeySigner(s.agentKey))
-      save(dir, 'deployment.json', d)
+      save(dir, 'deployment.json', t.proverManifest(d))
       console.log(t.json({ configured: true, vault: d.vault }))
     } else {
       const d = t.load(resolve(dir, 'deployment.json'))

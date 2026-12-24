@@ -4,8 +4,15 @@ import { nativeProver } from './native.mjs'
 import { readFileSync } from 'node:fs'
 import * as v from '../vendor/veil/index.js'
 
-export const DOMAIN = v.shortString('TYPHOON_V2')
+export const DOMAIN = v.shortString('TYPHOON')
 export const kinds = ['invalid', 'register_viewing_key', 'deposit', 'private_transfer', 'withdraw']
+// The Veil derive of each action. A guarded transfer is Veil's compute-and-invoke: the registry
+// computes the guardrails inside the proof (TyphoonRegistry.privacyCompute).
+export const derives = [null, 'register_viewing_key', 'deposit', 'private_transfer_with_compute']
+// A vault signs through Veil's account opt-in (IVeilAccount): the pool tells it the derive and
+// the compute target, and it honors the agent's key only for these three.
+export const ACCOUNT_AUTH = v.shortString('VEIL_ACCOUNT_AUTH')
+export const RESULT_LEN = 15n
 export const w = (value) => ({ kind: 'word', value: BigInt(value) })
 export const ws = (value) => ({ kind: 'words', value })
 export const bytes = (value) => ({ kind: 'bytes', value })
@@ -95,6 +102,7 @@ export function encodePolicy({
     0n,
   ]
 }
+// The dashboard seals the policy with the same key (app/src/lib/bnb-policy.ts).
 const policyKey = (k) => v.word(digest(DOMAIN, v.shortString('POLICY'), k))
 export function encryptPolicy(policy, k) {
   const iv = randomBytes(12)
@@ -196,7 +204,7 @@ export async function context(rpc, d, k, signer, role = 0n) {
     pool = checkAddress(d.pool),
     registry = checkAddress(d.registryTyphoon)
   const query = (sig, to = d.vault, args = []) => read(rpc, to, sig, args, reader.tag)
-  const [[reg], [p], [wallet], [key], [seq], [paused], [valid], [commit], state, enc, cfg, base, view, [globalPause]] =
+  const [[reg], [p], [wallet], [key], [seq], [paused], [valid], [commit], state, enc, base, [allowed], view, [globalPause]] =
     await Promise.all([
       query('registry()'),
       query('pool()'),
@@ -208,8 +216,8 @@ export async function context(rpc, d, k, signer, role = 0n) {
       query('policyHash()'),
       query('spendState()'),
       query('encryptedPolicy(address)', d.registryTyphoon, [vault]),
-      query('proofConfig()'),
       query('proofConfig()', d.pool),
+      query('programAllowed(uint256)', d.pool, [BigInt(d.typhoonProgram)]),
       reader.viewingPublicKey(vault),
       query("agentsPaused()", d.registryTyphoon),
     ])
@@ -221,13 +229,11 @@ export async function context(rpc, d, k, signer, role = 0n) {
     key !== digest(k)
   )
     throw Error('Vault, signer or viewing key mismatch')
+  // The pool keeps its own verifier and program; Typhoon's compute program is allowed beside it.
   if (
-    base[0] !== registry ||
+    base[0] !== checkAddress(d.snip36_verifier) ||
     base[1] !== BigInt(d.veilProgram) ||
-    base[2] !== cfg[2] ||
-    cfg[0] !== checkAddress(d.snip36_verifier) ||
-    !cfg[1] ||
-    cfg[1] !== BigInt(d.typhoonProgram)
+    allowed !== 1n
   )
     throw Error('Pool or program pin mismatch')
   if (view && view !== v.publicViewingKey(k)) throw Error('Registered viewing key mismatch')
@@ -241,6 +247,7 @@ export async function context(rpc, d, k, signer, role = 0n) {
     vault,
     chain,
     pool,
+    registry,
     seq,
     paused: !role && (!!paused || !!globalPause),
     registered: !!view,
@@ -253,17 +260,20 @@ export async function context(rpc, d, k, signer, role = 0n) {
 }
 
 export async function requestFor(ctx, kind, token, recipient, amount) {
-  const { reader, vault, chain, pool, seq, paused, registered, role, signer, k: pvk, policy, info } = ctx
+  const { reader, vault, chain, pool, registry, seq, paused, registered, role, signer, k: pvk, policy, info } = ctx
   if (paused && !role) throw Error('TY_PAUSED')
+  // Veil's compute-and-invoke exists for private transfers: the vault never lets the agent's key
+  // sign a withdrawal.
+  if (kind === 4) throw Error('TY_PRIVATE_ONLY')
   if ((kind === 1) === registered) throw Error(registered ? 'Already registered' : 'Register first')
   if (!role) preflight(info, kind, token, recipient, amount)
   const f = v.randomFelt,
     salt = v.randomNoteSalt
   const params = [
     null,
-    { user: vault, pvk, auditR: f(), selfChannelR: f(), outgoingSalt: f() },
-    { owner: vault, pvk, token, amount, noteSalt: salt(), subchannelSalt: f() },
-    {
+    () => ({ user: vault, pvk, auditR: f(), selfChannelR: f(), outgoingSalt: f() }),
+    () => ({ owner: vault, pvk, token, amount, noteSalt: salt(), subchannelSalt: f() }),
+    () => ({
       sender: vault,
       recipient,
       pvk,
@@ -274,11 +284,15 @@ export async function requestFor(ctx, kind, token, recipient, amount) {
       subchannelSalt: f(),
       recipientNoteSalt: salt(),
       changeNoteSalt: salt(),
-    },
-    { caller: vault, pvk, token, amount, recipient, auditR: f(), changeNoteSalt: salt() },
-  ][kind]
+      // the guardrails derive's input: the vault, its viewing key and its policy envelope
+      target: registry,
+      blockNumber: reader.block,
+      computeData: [vault, pvk, ...policy],
+      invokeData: [],
+    }),
+  ][kind]?.()
   if (!params) throw Error('Unknown action')
-  const base = { name: kinds[kind], params }
+  const base = { name: derives[kind], params }
   const hints = await v.deriveHints(reader, base)
   const nonce = f()
   const hash = v.authorizationHash({
@@ -290,12 +304,8 @@ export async function requestFor(ctx, kind, token, recipient, amount) {
     nonce,
   })
   const intent = digest(DOMAIN, chain, vault, pool, seq, role, hash)
-  const signature = [role, ...(await v.signAuthorization(signer, intent))]
-  const data = v.encodeDerive({ ...base, nonce, signature, hints })
-  const calldata = v.encodeCall('derive(bytes,uint256[])', [
-    bytes(v.hexToBytes(data)),
-    ws(role ? [] : [reader.block,...(kind>=3?policy:[])]),
-  ])
+  const signature = [ACCOUNT_AUTH, role, ...(await v.signAuthorization(signer, intent))]
+  const calldata = v.encodeDerive({ ...base, nonce, signature, hints })
   return { calldata, block: Number(reader.block) }
 }
 
@@ -312,35 +322,51 @@ export function prove(url, path, req, programHash) {
   if (run.status !== 0) throw Error('Local proof failed')
   return JSON.parse(run.stdout)
 }
-export async function plan(rpc, d, kind, seq, st) {
+// What a proven action must be before anything is sent: this vault's registration or shield, or
+// its guarded transfer whose compute part is exactly the registry's record at this sequence.
+export function checkStatement(d, kind, seq, st) {
   const payload = st.payload.map(BigInt),
-    facts = st.facts.map(BigInt)
+    facts = st.facts.map(BigInt),
+    vault = BigInt(d.vault)
+  if (facts.length !== 9 || facts[2] !== BigInt(d.typhoonProgram) || BigInt(st.pool) !== BigInt(d.pool))
+    throw Error('Unexpected proof')
+  if (kind === 1 || kind === 2) {
+    if (payload[0] !== vault) throw Error('Unexpected proven action')
+    return
+  }
+  const at = 22 + Number(payload[21])
   if (
-    payload[0] !== DOMAIN ||
-    payload[1] !== BigInt(kind) ||
-    payload[2] !== seq ||
-    facts.length !== 9 ||
-    facts[2] !== BigInt(d.typhoonProgram)
+    kind !== 3 ||
+    payload[at] !== BigInt(d.registryTyphoon) ||
+    payload[at + 2] !== RESULT_LEN ||
+    payload[at + 3] !== 0n ||
+    payload[at + 4] !== DOMAIN ||
+    payload[at + 5] !== vault ||
+    payload[at + 6] !== seq ||
+    payload.length !== at + 4 + Number(RESULT_LEN)
   )
     throw Error('Unexpected proven action')
+}
+export async function plan(rpc, d, kind, seq, st) {
+  checkStatement(d, kind, seq, st)
+  const facts = st.facts.map(BigInt)
   const head = BigInt(await rpc.request('eth_blockNumber', []))
   if (head <= facts[4])
     await v.waitForBlock({ request: ({ method, params }) => rpc.request(method, params) }, facts[4] + 1n)
-  const result = await v.planSettle({
+  // The proof target is Veil's pool; a shield settles through the vault, which grants the
+  // deposit's exact allowance around the pool's depositSettle.
+  return v.planSettle({
     rpc,
-    pool: d.vault,
+    pool: d.pool,
     loader: d.loader,
-    name: kinds[kind],
+    name: derives[kind],
     statement: st,
     envelope: v.hexToBytes(st.envelope),
+    ...(kind === 2 ? { settleTo: d.vault, settleSignature: 'shieldSettle(uint256[],uint256[],bytes)' } : {}),
   })
-  // The proof target is the vault. Route the final atomic call through its registry.
-  result.txs[result.txs.length - 1] = {
-    to: d.registryTyphoon,
-    label: 'TyphoonRegistry.settle',
-    data: v.encodeCall('settle(address,uint256[],uint256[])', [w(d.vault), ws(facts), ws(payload)]),
-  }
-  return result
 }
+// The prover's view of a vault's deployment: Typhoon's compute program is the pool's universe,
+// then the registry, then this vault's runtime, under the compute frame layout.
+export const proverManifest = (d) => ({ ...d, extension: [d.registryTyphoon, d.vault], layout: 'compute' })
 export const json = (x) => JSON.stringify(x, (_, n) => (typeof n === 'bigint' ? n.toString() : n), 2)
 export const load = (path) => JSON.parse(readFileSync(path, 'utf8'))

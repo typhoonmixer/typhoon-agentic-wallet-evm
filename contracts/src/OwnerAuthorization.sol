@@ -7,7 +7,7 @@ library OwnerAuthorization {
     bytes32 private constant DOMAIN_TYPE =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     bytes32 private constant NAME = keccak256("Typhoon");
-    bytes32 private constant VERSION = keccak256("2");
+    bytes32 private constant VERSION = keccak256("1");
 
     function digest(bytes32 action) internal view returns (bytes32) {
         bytes32 domain = keccak256(abi.encode(DOMAIN_TYPE, NAME, VERSION, block.chainid, address(this)));

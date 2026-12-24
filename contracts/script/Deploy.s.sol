@@ -10,13 +10,14 @@ interface ScriptVm {
     function stopBroadcast() external;
 }
 
-/// Deploy and pin only. A separate pool-owner transaction activates the adapter.
+/// Deploy the registry on a Veil pool. The pool keeps its own verifier and program; its owner then
+/// allows Typhoon's compute program (the pool's universe, the registry and the shared vault
+/// runtime: proof2-evm `chain_program` with `"layout": "compute"`) with the returned call.
 contract Deploy {
     ScriptVm private constant vm = ScriptVm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
-    function run() external returns (TyphoonRegistry registry, bytes memory activation) {
+    function run() external returns (TyphoonRegistry registry) {
         IVeil pool = IVeil(vm.envAddress("VEIL_POOL"));
-        uint256 typhoon = vm.envUint("TYPHOON_PROGRAM");
         (address verifier, uint256 program, uint256 os) = pool.proofConfig();
         require(
             block.chainid == vm.envUint("VEIL_CHAIN_ID") && verifier == vm.envAddress("VEIL_VERIFIER")
@@ -25,9 +26,11 @@ contract Deploy {
         );
         vm.startBroadcast();
         registry = new TyphoonRegistry(pool);
-        registry.pin(typhoon);
         vm.stopBroadcast();
-        activation =
-            abi.encodeWithSignature("setProofConfig((address,uint256,uint256))", address(registry), program, os);
+    }
+
+    /// The pool owner's call that lets Typhoon's agents prove: setProgramAllowed(program, true).
+    function activation(uint256 typhoonProgram) external pure returns (bytes memory) {
+        return abi.encodeWithSignature("setProgramAllowed(uint256,bool)", typhoonProgram, true);
     }
 }

@@ -5,7 +5,8 @@
 import { decodeArgs, encodeCall } from "./abi.js";
 import { authorizationHash, signAuthorization } from "./authorization.js";
 import { authId } from "./crypto.js";
-import { functionSelector, hexToBytes, randomFelt, u256Limbs } from "./field.js";
+import { functionSelector, hexToBytes, keccak256, randomFelt, u256Limbs, word, bytesToBigInt } from "./field.js";
+import { concatBytes } from "./abi.js";
 import { cancelOrderHints, depositHints, invokeHints, postOrderHints, proveReserveHints, transferHints, withdrawHints, } from "./hints.js";
 import { PoolReader } from "./pool.js";
 import { blockTag } from "./rpc.js";
@@ -25,6 +26,13 @@ const FLAT = {
         u128("destinationNoteSalt"), u128("changeNoteSalt"), u("agent"),
     ],
     withdraw: [u("caller"), u("pvk"), u("token"), u128("amount"), u("recipient"), u("auditR"), u128("changeNoteSalt")],
+    // private_transfer_derive computing with `target` inside the proof (IVeilCompute.sol): the
+    // transfer's fields, then the target and the proof's base block; computeData and invokeData
+    // (ARRAYS) follow before the nonce.
+    private_transfer_with_compute: [
+        u("sender"), u("recipient"), u("pvk"), u("token"), u128("amount"), u("r"), u("outgoingSalt"), u("subchannelSalt"),
+        u128("recipientNoteSalt"), u128("changeNoteSalt"), u("target"), ["blockNumber", "uint64"],
+    ],
     prove_reserve: [
         u("caller"), u("pvk"), u("token"), u128("threshold"), u("commitmentSalt"), ["mode", "uint8"], ["validForSecs", "uint64"],
         u128("reserveNoteSalt"), u128("changeNoteSalt"),
@@ -42,22 +50,28 @@ const TUPLE = {
         u("makerSalt"), u("auditR"), u128("changeNoteSalt"), u("offerSubchannelSalt"), u("receiveSubchannelSalt"),
     ],
 };
+/** Array arguments after a FLAT head, before the nonce. */
+const ARRAYS = { private_transfer_with_compute: ["computeData", "invokeData"] };
+const MASK_250 = (1n << 250n) - 1n;
+/** keccak256 of words mod 2^250: how the EVM pool binds a compute derive's arrays in its authorization. */
+export const wordsHash = (ws) => bytesToBigInt(keccak256(concatBytes(ws.map(word)))) & MASK_250;
 const MAKER_TUPLE = "(uint256,uint256,bool,bool,uint256,uint256,bool)";
 const BITS = { uint256: 256, uint128: 128, uint64: 64, uint8: 8, bool: 1 };
 /** The derives that take hints (DERIVE_HINTS.md). */
 export const HINTED = new Set([
     "deposit", "create_open_note", "private_transfer", "forced_transfer", "withdraw", "prove_reserve", "invoke", "post_order", "cancel_order",
+    "private_transfer_with_compute",
 ]);
 export const ALL_DERIVES = [
     "register_viewing_key", "deposit", "create_open_note", "private_transfer", "forced_transfer", "withdraw", "prove_reserve",
-    "revoke_reserve", "invoke", "post_order", "execute_batch", "cancel_order", "venue_fill",
+    "revoke_reserve", "invoke", "post_order", "execute_batch", "cancel_order", "venue_fill", "private_transfer_with_compute",
 ];
 /** The canonical ABI signature of a derive on the pool. */
 export function deriveSignature(name) {
     const tail = HINTED.has(name) ? "uint256,uint256[],uint256[]" : "uint256,uint256[]";
     let head;
     if (FLAT[name])
-        head = FLAT[name].map(([, t]) => t).join(",");
+        head = FLAT[name].map(([, t]) => t).join(",") + (ARRAYS[name] ? ARRAYS[name].map(() => ",uint256[]").join("") : "");
     else if (TUPLE[name])
         head = "(" + TUPLE[name].map(([, t]) => t).join(",") + ")";
     else if (name === "execute_batch")
@@ -80,7 +94,10 @@ const makerOf = (w) => ({
 function headValues(name, p) {
     const flat = FLAT[name];
     if (flat)
-        return flat.map(([k, t]) => ({ kind: "word", value: checked(p[k], t, k) }));
+        return [
+            ...flat.map(([k, t]) => ({ kind: "word", value: checked(p[k], t, k) })),
+            ...(ARRAYS[name] ?? []).map((k) => ({ kind: "words", value: p[k] })),
+        ];
     const tup = TUPLE[name];
     if (tup)
         return [{ kind: "tuple", value: tup.map(([k, t]) => checked(p[k], t, k)) }];
@@ -117,7 +134,7 @@ export function encodeDerive(call) {
 }
 function headKinds(name) {
     if (FLAT[name])
-        return FLAT[name].map(() => ({ kind: "word" }));
+        return [...FLAT[name].map(() => ({ kind: "word" })), ...(ARRAYS[name] ?? []).map(() => ({ kind: "words" }))];
     if (TUPLE[name])
         return [{ kind: "tuple", size: TUPLE[name].length }];
     if (name === "execute_batch")
@@ -135,8 +152,10 @@ export function decodeDerive(calldata) {
     const kinds = [...head, { kind: "word" }, { kind: "words" }, ...(HINTED.has(name) ? [{ kind: "words" }] : [])];
     const v = decodeArgs(bytes.slice(4), kinds);
     const params = {};
-    if (FLAT[name])
+    if (FLAT[name]) {
         FLAT[name].forEach(([k], i) => (params[k] = v[i].value));
+        (ARRAYS[name] ?? []).forEach((k, i) => (params[k] = v[FLAT[name].length + i].value));
+    }
     else if (TUPLE[name])
         TUPLE[name].forEach(([k], i) => (params[k] = v[0].value[i]));
     else if (name === "execute_batch") {
@@ -178,6 +197,11 @@ export function signedArguments(call) {
             return [p.owner, ...lohi(p.pvk), p.token, p.auditR, p.subchannelSalt];
         case "private_transfer":
             return [p.sender, p.recipient, ...lohi(p.pvk), p.token, p.amount, p.r, p.outgoingSalt, p.subchannelSalt, p.recipientNoteSalt, p.changeNoteSalt];
+        case "private_transfer_with_compute":
+            return [
+                p.sender, p.recipient, ...lohi(p.pvk), p.token, p.amount, p.r, p.outgoingSalt, p.subchannelSalt, p.recipientNoteSalt,
+                p.changeNoteSalt, p.target, p.blockNumber, wordsHash(p.computeData), wordsHash(p.invokeData),
+            ];
         case "forced_transfer":
             return [p.target, ...lohi(p.pvk), p.destination, p.token, p.amount, p.r, p.outgoingSalt, p.subchannelSalt, p.destinationNoteSalt, p.changeNoteSalt, p.agent];
         case "withdraw":
@@ -215,6 +239,7 @@ export function deriveSigner(call, exchange) {
         case "create_open_note":
             return p.owner;
         case "private_transfer":
+        case "private_transfer_with_compute":
             return p.sender;
         case "forced_transfer":
             return p.agent;
@@ -241,6 +266,7 @@ export async function deriveHints(r, call) {
         case "create_open_note":
             return depositHints(r, p.owner, p.pvk, p.token);
         case "private_transfer":
+        case "private_transfer_with_compute":
             return transferHints(r, p.sender, p.pvk, p.recipient, p.token, p.amount, false);
         case "forced_transfer":
             return transferHints(r, p.target, p.pvk, p.destination, p.token, p.amount, true);

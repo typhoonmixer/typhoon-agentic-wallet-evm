@@ -5,7 +5,7 @@ import {IVeil} from "../src/IVeil.sol";
 import {TyphoonRegistry} from "../src/TyphoonRegistry.sol";
 import {TyphoonVault} from "../src/TyphoonVault.sol";
 import {TyphoonVaultFactory} from "../src/TyphoonVaultFactory.sol";
-import {Pool, Recorded} from "./Typhoon.t.sol";
+import {Pool, Verifier} from "./Typhoon.t.sol";
 
 interface OwnerVm {
     function addr(uint256 key) external returns (address);
@@ -23,7 +23,7 @@ contract OwnerTest {
     bytes initial = new bytes(35 * 32 + 28);
 
     function setUp() external {
-        registry = new TyphoonRegistry(IVeil(address(new Pool(address(new Recorded())))));
+        registry = new TyphoonRegistry(IVeil(address(new Pool(address(new Verifier())))));
         config.owner = vm.addr(TEST_KEY);
         config.agent = address(40);
         config.name[2] = bytes32(uint256(77));

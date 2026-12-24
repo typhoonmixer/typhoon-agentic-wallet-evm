@@ -551,10 +551,9 @@ fn pp_evals(t_pp: &[Vec<Vec<F>>], logs: &[u32]) -> Vec<crate::vm::prove::Eval> {
 /// Canonical execution layout of PROOF2 statements (M14, M16, M17): frames are numbered 0 (top)
 /// .. 255 in call order and every frame gets a FIXED stack / memory capacity, so the public
 /// layout (part of the preprocessed tables) is the same for every execution — it reveals neither
-/// the number of calls nor their timing nor how much memory they used. Frame 0 is the state verifier.
-/// Typhoon adds the vault before the clone, dispatcher and derive. Keep the same
-/// fixed table logs, AIR, recursion key and verifier. The layout is part of the
-/// new program commitment. Stock Veil proofs still use the original program.
+/// the number of calls nor their timing nor how much memory they used. Frame 0 is the state
+/// verifier, frame 1 the pool (its EIP-1167 clone), frame 2 the implementation's dispatcher, frame 3
+/// the Yul derive module, frames 4.. its calls (`Layout`).
 pub const MAX_FRAMES: u32 = 256;
 pub const STATE_STACK: u32 = 128;
 pub const STATE_MEM: u32 = 65536;
@@ -567,11 +566,35 @@ pub const FRAME_MEM: u32 = 2048;
 pub const PROXY_MEM: u32 = 12288;
 pub const CD_CAP: u32 = 65536;
 
+/// Which frames get the derive module's capacity (proof2-evm `p2::Layout`, the same code).
+///   * `Stock`: frame 3, the Yul derive module (every Veil program).
+///   * `Compute`: frames 3 and 4. Typhoon's compute program: `private_transfer_with_compute_derive`
+///     calls the registry's `privacyCompute` before anything else, so the guardrails derive is frame
+///     4 and runs with the module's capacity. One TOP frame replaces one FRAME frame: same table
+///     logs, AIR, recursion key and verifier; a different public layout, hence its own program hash,
+///     which the pool owner allows with `setProgramAllowed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Stock,
+    Compute,
+}
+static LAYOUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_layout(layout: Layout) {
+    LAYOUT.store(layout as u8, std::sync::atomic::Ordering::SeqCst);
+}
+pub fn layout() -> Layout {
+    if LAYOUT.load(std::sync::atomic::Ordering::SeqCst) == Layout::Compute as u8 {
+        Layout::Compute
+    } else {
+        Layout::Stock
+    }
+}
+
 fn caps(frame: u32) -> (u32, u32) {
-    match frame {
-        0 => (STATE_STACK, STATE_MEM),
-        1 | 4 => (TOP_STACK, TOP_MEM),
-        2 | 3 => (FRAME_STACK, PROXY_MEM),
+    match (frame, layout()) {
+        (0, _) => (STATE_STACK, STATE_MEM),
+        (1 | 2, _) => (FRAME_STACK, PROXY_MEM),
+        (3, _) | (4, Layout::Compute) => (TOP_STACK, TOP_MEM),
         _ => (FRAME_STACK, FRAME_MEM),
     }
 }

@@ -9,7 +9,6 @@ import {TyphoonVault} from "./TyphoonVault.sol";
 contract TyphoonVaultFactory {
     address public immutable registry = msg.sender;
     IVeil private immutable pool;
-    uint256 private immutable program;
 
     struct Config {
         address owner;
@@ -20,9 +19,8 @@ contract TyphoonVaultFactory {
         bytes32[8] name;
     }
 
-    constructor(IVeil pool_, uint256 program_) {
+    constructor(IVeil pool_) {
         pool = pool_;
-        program = program_;
     }
 
     function initCode(Config calldata c) private view returns (bytes memory) {
@@ -30,7 +28,6 @@ contract TyphoonVaultFactory {
             type(TyphoonVault).creationCode,
             abi.encode(
                 pool,
-                program,
                 registry,
                 c.owner,
                 c.linkedWallet,

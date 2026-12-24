@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Guardrails} from "../src/Guardrails.sol";
-import {IVeil, ISnip36} from "../src/IVeil.sol";
+import {IVeil, IVeilAccount, IVeilComputeTarget} from "../src/IVeil.sol";
 import {TyphoonRegistry} from "../src/TyphoonRegistry.sol";
 import {TyphoonVault} from "../src/TyphoonVault.sol";
 
@@ -146,41 +146,21 @@ contract PolicyTest {
     }
 }
 
-// Test doubles isolate the routing and state transition. tests/local.mjs
-// separately proves and settles with the actual Veil pool and SNIP-36 verifier.
-contract Recorded {
-    mapping(bytes32 => bool) public proven;
+// Test doubles isolate the guardrails derive and settle. tests/local.mjs proves and settles them
+// with the real Veil pool, its Yul modules, the on-chain SNIP-36 verifier and the native prover.
+contract Verifier {}
 
-    function statementKey(uint256[] calldata f, address a, uint256[] calldata m) public pure returns (bytes32) {
-        return keccak256(abi.encode(f, a, m));
-    }
-
-    function proveSnip36(bytes calldata, uint256[] calldata f, address a, uint256[] calldata m)
-        external
-        returns (bytes32 key)
-    {
-        key = statementKey(f, a, m);
-        proven[key] = true;
-    }
-
-    function verifySnip36(bytes calldata, uint256[] calldata f, address a, uint256[] calldata m)
-        external
-        view
-        returns (bool)
-    {
-        return proven[statementKey(f, a, m)];
-    }
-}
-
+/// Stands in for Veil's pool: `derive` calls the registry's privacyCompute as
+/// private_transfer_with_compute_derive does inside the proof (with the identity key the pool
+/// computes from the sender), `settle` calls privacyInvokeWithComputation as
+/// privateTransferWithComputeSettle does after applying the transfer.
 contract Pool {
     address public verifier;
     bool public fail;
+    uint256 constant MASK250 = (uint256(1) << 250) - 1;
+    uint256 constant TAG = 0x5645494c5f4944454e544954595f4b4559; // 'VEIL_IDENTITY_KEY'
 
     constructor(address v) {
-        verifier = v;
-    }
-
-    function configure(address v) external {
         verifier = v;
     }
 
@@ -192,143 +172,270 @@ contract Pool {
         return (verifier, 11, 22);
     }
 
-    function messageHash(uint256[] calldata m) external pure returns (uint256) {
-        return uint256(keccak256(abi.encode(m)));
+    function identityKey(address sender, uint256 viewingKey, address target) public pure returns (uint256) {
+        return uint256(keccak256(abi.encode(TAG, sender, viewingKey, target))) & MASK250;
     }
 
-    function privateTransferSettle(uint256[] calldata f, uint256[] calldata m, bytes calldata proof) external view {
-        require(f[2] == 11 && f[8] == uint256(keccak256(abi.encode(m))));
-        require(ISnip36(verifier).verifySnip36(proof, f, address(this), m));
-        uint256[] memory changed = m;
-        ++changed[0];
-        require(!ISnip36(verifier).verifySnip36(proof, f, address(this), changed));
+    function derive(
+        IVeilComputeTarget target,
+        address sender,
+        uint256 viewingKey,
+        uint256 token,
+        uint256 amount,
+        uint256 recipient,
+        uint256 blockNumber,
+        uint256[] calldata data
+    ) external view returns (uint256[] memory) {
+        return target.privacyCompute(identityKey(sender, viewingKey, address(target)), token, amount, recipient, blockNumber, data);
+    }
+
+    function settle(IVeilComputeTarget target, uint256[] calldata result) external {
+        target.privacyInvokeWithComputation(result);
         require(!fail, "POOL_REJECTED");
     }
 }
 
-contract RoutingTest {
-    Cheats constant vm = Cheats(address(uint160(uint256(keccak256("hevm cheat code")))));
-    Recorded verifier;
+interface AccountVm {
+    function addr(uint256 key) external returns (address);
+    function sign(uint256 key, bytes32 hash) external returns (uint8, bytes32, bytes32);
+    function expectRevert(bytes calldata) external;
+    function prank(address who) external;
+    function roll(uint256 n) external;
+    function txGasPrice(uint256 price) external;
+}
+
+contract ComputeTest {
+    AccountVm constant vm = AccountVm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    uint256 constant AGENT_KEY = 0xa6e7;
+    uint256 constant OWNER_KEY = 0x0e4e;
+    uint256 constant VIEWING_KEY = 0x1234567;
+    uint256 constant TOKEN = 7;
+    uint256 constant RECIPIENT = 42;
+    uint256 constant SNIP = (uint256(1) << 250) - 1;
     Pool pool;
     TyphoonRegistry registry;
     TyphoonVault vault;
-    uint256[] f;
-    uint256[] m;
+    uint256[] data; // [vault, viewing key, blinding word, Cairo policy words]
 
     function setUp() public {
-        verifier = new Recorded();
-        pool = new Pool(address(verifier));
+        vm.roll(205);
+        pool = new Pool(address(new Verifier()));
         registry = new TyphoonRegistry(IVeil(address(pool)));
-        registry.pin(33);
-        pool.configure(address(registry));
+        uint256[] memory p = new uint256[](37);
+        (p[0], p[2], p[3], p[4], p[5]) = (6, 100, 3, 2, 2);
+        (p[6], p[7], p[8]) = (TOKEN, 10, 15);
+        (p[9], p[10], p[11]) = (8, 20, 30);
+        (p[33], p[34]) = (1, RECIPIENT);
+        uint256[] memory envelope = new uint256[](38);
+        envelope[0] = 0xb1d;
+        for (uint256 i; i < 37; ++i) envelope[i + 1] = p[i];
+        vm.prank(vm.addr(OWNER_KEY));
         vault = TyphoonVault(
-            registry.createVault(address(45), bytes32(uint256(42)), bytes32(uint256(43)), new bytes(35 * 32 + 28))
+            registry.createVault(
+                vm.addr(AGENT_KEY), keccak256(abi.encode(VIEWING_KEY)), keccak256(abi.encode(envelope)), new bytes(35 * 32 + 28)
+            )
         );
-        f = new uint256[](9);
-        f[0] = 0x50524f4f4632;
-        f[1] = 0x5649525455414c5f534e4f53;
-        f[2] = 33;
-        f[3] = 0x5649525455414c5f534e4f5330;
-        f[4] = 100;
-        f[6] = 22;
-        f[7] = 1;
-        m = new uint256[](34);
-        m[0] = Guardrails.DOMAIN;
-        m[1] = 3;
-        m[2] = vault.sequence();
-        m[3] = 100;
-        m[4] = 9;
-        m[5] = 71;
-        verifier.proveSnip36("", f, address(vault), m);
+        data = new uint256[](40);
+        (data[0], data[1]) = (uint160(address(vault)), VIEWING_KEY);
+        for (uint256 i; i < 38; ++i) data[i + 2] = envelope[i];
     }
 
-    function testRollbackThenSettleAndReplay() public {
+    function _derive(uint256 amount) internal view returns (uint256[] memory) {
+        return pool.derive(registry, address(vault), VIEWING_KEY, TOKEN, amount, RECIPIENT, block.number, data);
+    }
+
+    function _spent() internal view returns (uint256[11] memory used) {
+        (uint256 salt, uint256[11] memory c) = vault.spendState();
+        for (uint256 i; i < 11; ++i) {
+            used[i] = c[i] ^ (uint256(keccak256(abi.encode(Guardrails.DOMAIN, block.chainid, address(vault), VIEWING_KEY, salt, i))) & Guardrails.MASK);
+        }
+    }
+
+    function testGuardedTransfersRecordAndRefuse() public {
+        uint256[] memory r = _derive(10);
+        require(r.length == 15 && r[0] == Guardrails.DOMAIN && r[1] == uint160(address(vault)) && r[2] == vault.sequence());
+        for (uint256 i; i < r.length; ++i) require(r[i] < 0x800000000000011000000000000000000000000000000000000000000000001, "felt");
+        pool.settle(registry, r);
+        uint256[11] memory used = _spent();
+        require(vault.sequence() == 2 && used[0] == 205 && used[1] == 1 && used[2] == TOKEN && used[3] == 10);
+        // the window: 15 per 100 blocks
+        vm.expectRevert("TY_WINDOW");
+        this.deriveAs(6);
+        pool.settle(registry, _derive(5));
+        used = _spent();
+        require(used[3] == 15 && used[1] == 2);
+        // a fresh window
+        vm.roll(300);
+        pool.settle(registry, _derive(10));
+        used = _spent();
+        require(used[0] == 300 && used[1] == 1 && used[3] == 10);
+    }
+
+    function deriveAs(uint256 amount) external view returns (uint256[] memory) {
+        return _derive(amount);
+    }
+
+    function testSettleRollsBackAndRefusesStaleOrForeignResults() public {
+        uint256[] memory r = _derive(10);
         pool.setFail(true);
         vm.expectRevert("POOL_REJECTED");
-        registry.settle(vault, f, m);
-        (uint256 salt,) = vault.spendState();
-        require(vault.sequence() == 1 && salt == 0);
+        pool.settle(registry, r);
+        require(vault.sequence() == 1);
         pool.setFail(false);
-        registry.settle(vault, f, m);
-        (uint256 afterSalt, uint256[11] memory spent) = vault.spendState();
-        require(vault.sequence() == 2 && afterSalt == 9 && spent[0] == 71);
+        pool.settle(registry, r);
         vm.expectRevert("TY_STALE");
-        registry.settle(vault, f, m);
+        pool.settle(registry, r);
+        // only the pool, and exactly the record
+        uint256[] memory r2 = _derive(1);
+        vm.expectRevert("TY_NOT_POOL");
+        registry.privacyInvokeWithComputation(r2);
+        uint256[] memory longer = new uint256[](16);
+        for (uint256 i; i < 15; ++i) longer[i] = r2[i];
+        vm.expectRevert("TY_RESULT");
+        pool.settle(registry, longer);
+        pool.settle(registry, r2);
     }
 
-    function testSpentStatePersistsWhenPausedOrRotated() public {
-        registry.settle(vault, f, m);
-        vault.setPaused(true);
-        vault.rotateAgent(address(46));
-        (uint256 salt,) = vault.spendState();
-        require(salt == 9 && vault.sequence() == 4);
-        registry.replacePolicy(vault, bytes32(uint256(20)), new bytes(35 * 32 + 28));
-        (salt,) = vault.spendState();
-        require(salt == 9 && vault.sequence() == 5 && vault.guardrailsVersion() == 2);
+    function testIdentityKeyPolicyAndKeyBindTheVault() public {
+        // a proof of another sender
+        uint256 other = pool.identityKey(address(0xBAD), VIEWING_KEY, address(registry));
+        vm.expectRevert("TY_IDENTITY");
+        registry.privacyCompute(other, TOKEN, 1, RECIPIENT, block.number, data);
+        // a key that is not the vault's committed viewing key
+        data[1] = VIEWING_KEY + 1;
+        vm.expectRevert("TY_VIEWING_KEY");
+        pool.derive(registry, address(vault), VIEWING_KEY + 1, TOKEN, 1, RECIPIENT, block.number, data);
+        data[1] = VIEWING_KEY;
+        // another policy
+        data[10] += 1;
+        vm.expectRevert("TY_POLICY");
+        this.deriveAs(1);
+        data[10] -= 1;
+        // an unknown vault
+        data[0] = 0xBEEF;
+        vm.expectRevert("TY_VAULT");
+        this.deriveAs(1);
+        data[0] = uint160(address(vault));
+        // the recipient and the token are the transfer's own
+        vm.expectRevert("TY_RECIPIENT");
+        pool.derive(registry, address(vault), VIEWING_KEY, TOKEN, 1, 41, block.number, data);
+        vm.expectRevert("TY_TOKEN");
+        pool.derive(registry, address(vault), VIEWING_KEY, 5, 1, RECIPIENT, block.number, data);
     }
 
-    function testStaleAfterPauseAndResume() public {
+    function testOnlyInsideTheProofAndNotWhilePausedOrBraked() public {
+        vm.txGasPrice(1);
+        vm.expectRevert("TY_DERIVE_ONLY_IN_PROOF");
+        this.deriveAs(1);
+        vm.txGasPrice(0);
+        uint256[] memory r = _derive(1);
+        vm.prank(vm.addr(OWNER_KEY));
         vault.setPaused(true);
+        vm.expectRevert("TY_PAUSED");
+        this.deriveAs(1);
+        vm.expectRevert("TY_STALE");
+        pool.settle(registry, r);
+        vm.prank(vm.addr(OWNER_KEY));
         vault.setPaused(false);
-        vm.expectRevert("TY_STALE");
-        registry.settle(vault, f, m);
+        registry.setAgentsPaused(true);
+        vm.expectRevert("TY_AGENTS_PAUSED");
+        this.deriveAs(1);
+        r = _derive2();
+        vm.expectRevert("TY_AGENTS_PAUSED");
+        pool.settle(registry, r);
+        registry.setAgentsPaused(false);
+        pool.settle(registry, r);
     }
 
-    function testRejectsUnboundProvingHeight() public {
-        m[3] = 101;
-        verifier.proveSnip36("", f, address(vault), m);
-        vm.expectRevert("TY_BASE_BLOCK");
-        registry.settle(vault, f, m);
+    /// a record computed with the brake off (to settle while it is on)
+    function _derive2() internal returns (uint256[] memory r) {
+        registry.setAgentsPaused(false);
+        r = _derive(1);
+        registry.setAgentsPaused(true);
     }
 
-    function testProofBoundToTargetAndMessage() public {
-        vm.prank(address(47));
-        TyphoonVault other = TyphoonVault(
-            registry.createVault(address(46), bytes32(uint256(42)), bytes32(uint256(43)), new bytes(35 * 32 + 28))
-        );
-        vm.expectRevert("TY_PROOF");
-        registry.settle(other, f, m);
-        m[12] = 123;
-        vm.expectRevert("TY_PROOF");
-        registry.settle(vault, f, m);
-        f[2] = 11;
-        vm.expectRevert("TY_PROGRAM");
-        registry.settle(vault, f, m);
+    // ── the vault as a Veil account ──
+
+    function _sig(uint256 key, uint256 role, bytes32 hash) internal returns (uint256[] memory s) {
+        bytes32 intent = keccak256(abi.encode(Guardrails.DOMAIN, block.chainid, address(vault), address(pool), vault.sequence(), role, hash));
+        (uint8 v, bytes32 r, bytes32 ss) = vm.sign(key, keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", intent)));
+        s = new uint256[](6);
+        (s[0], s[1], s[2]) = (role, uint256(r) & type(uint128).max, uint256(r) >> 128);
+        (s[3], s[4], s[5]) = (uint256(ss) & type(uint128).max, uint256(ss) >> 128, v - 27);
     }
 
-    function testBnbAgentCannotWithdraw() public {
-        vm.chainId(97);
-        m[1] = 4;
-        verifier.proveSnip36("", f, address(vault), m);
-        vm.expectRevert("TY_PRIVATE_ONLY");
-        registry.settle(vault, f, m);
-        m[1] = 3;
-        registry.settle(vault, f, m);
+    function _ok(uint256 key, uint256 role, string memory action, uint256 target) internal returns (bool) {
+        bytes32 hash = keccak256(abi.encode(action, target));
+        return vault.isValidVeilAuthorization(hash, uint256(keccak256(bytes(action))) & SNIP, target, _sig(key, role, hash))
+            == IVeilAccount.isValidVeilAuthorization.selector;
     }
 
-    function testOriginalProofRoute() public {
-        f[2] = 11;
-        require(!registry.verifySnip36("", f, address(pool), m));
-        bytes32 key = registry.proveSnip36("", f, address(pool), m);
-        require(key == registry.statementKey(f, address(pool), m));
-        require(registry.proven(key) && registry.verifySnip36("", f, address(pool), m));
+    function testAgentKeyOnlyRegistersShieldsAndSendsGuarded() public {
+        uint256 reg = uint160(address(registry));
+        require(_ok(AGENT_KEY, 0, "register_viewing_key_derive", 0), "register");
+        require(_ok(AGENT_KEY, 0, "deposit_derive", 0), "deposit");
+        require(_ok(AGENT_KEY, 0, "private_transfer_with_compute_derive", reg), "guarded transfer");
+        require(!_ok(AGENT_KEY, 0, "private_transfer_with_compute_derive", 0xBEEF), "another target");
+        require(!_ok(AGENT_KEY, 0, "private_transfer_derive", 0), "plain transfer");
+        require(!_ok(AGENT_KEY, 0, "withdraw_derive", 0), "withdrawal");
+        require(!_ok(AGENT_KEY, 0, "invoke_derive", 0), "invoke");
+        require(!_ok(AGENT_KEY, 1, "private_transfer_derive", 0), "the agent posing as owner");
+        require(_ok(OWNER_KEY, 1, "private_transfer_derive", 0), "the owner");
+        require(_ok(OWNER_KEY, 1, "withdraw_derive", 0), "the owner withdraws");
+        // ERC-1271 shows no derive: the owner only
+        bytes32 hash = keccak256("plain");
+        uint256[] memory a = _sig(AGENT_KEY, 0, hash);
+        require(vault.isValidSignature(hash, abi.encodePacked(a)) == 0xffffffff, "agent via ERC-1271");
+        uint256[] memory o = _sig(OWNER_KEY, 1, hash);
+        require(vault.isValidSignature(hash, abi.encodePacked(o)) == 0x1626ba7e, "owner via ERC-1271");
+        // outside a proof the vault validates nothing
+        vm.txGasPrice(1);
+        require(!_ok(OWNER_KEY, 1, "withdraw_derive", 0), "gas price");
+        vm.txGasPrice(0);
+        // paused, rotated: the agent's key stops at once
+        vm.prank(vm.addr(OWNER_KEY));
+        vault.setPaused(true);
+        require(!_ok(AGENT_KEY, 0, "private_transfer_with_compute_derive", reg), "paused");
+        vm.prank(vm.addr(OWNER_KEY));
+        vault.setPaused(false);
+        vm.prank(vm.addr(OWNER_KEY));
+        vault.rotateAgent(address(0));
+        require(!_ok(AGENT_KEY, 0, "deposit_derive", 0), "removed");
     }
 
-    function testOwnerNameAndAgentRevocation() public {
+    function testSignatureBoundToSequence() public {
+        bytes32 hash = keccak256("a transfer");
+        uint256 action = uint256(keccak256("private_transfer_with_compute_derive")) & SNIP;
+        uint256[] memory s = _sig(AGENT_KEY, 0, hash);
+        require(vault.isValidVeilAuthorization(hash, action, uint160(address(registry)), s) != 0xffffffff);
+        pool.settle(registry, _derive(1)); // the record moved on
+        require(vault.isValidVeilAuthorization(hash, action, uint160(address(registry)), s) == 0xffffffff, "stale");
+    }
+
+    function testOwnerNameRotationAndBoundaries() public {
         bytes32[8] memory name;
         name[7] = bytes32(uint256(7));
         vm.expectRevert("TY_OWNER");
-        vm.prank(address(45));
         vault.setName(name);
+        vm.prank(vm.addr(OWNER_KEY));
         vault.setName(name);
         require(vault.getName()[7] == name[7]);
-        vault.rotateAgent(address(0));
-        require(vault.agent() == address(0));
-        vm.expectRevert("TY_STALE");
-        registry.settle(vault, f, m);
+        uint256[11] memory c;
+        vm.expectRevert("TY_REGISTRY");
+        vault.consume(1, 1, c);
+        vm.expectRevert("TY_POLICY_OWNER");
+        registry.replacePolicy(vault, bytes32(uint256(37)), new bytes(35 * 32 + 28));
+        // a policy change keeps the record; the next derive must use the new policy
+        pool.settle(registry, _derive(10));
+        vm.prank(vm.addr(OWNER_KEY));
+        registry.replacePolicy(vault, bytes32(uint256(37)), new bytes(35 * 32 + 28));
+        (uint256 salt,) = vault.spendState();
+        require(salt != 0 && vault.guardrailsVersion() == 2);
+        vm.expectRevert("TY_POLICY");
+        this.deriveAs(1);
     }
 
-    function testAdminHandoffAndGlobalPause() public {
+    function testAdminHandoffAndRenounce() public {
         registry.transferAdmin(address(99));
         vm.expectRevert("TY_ADMIN");
         registry.acceptAdmin();
@@ -337,27 +444,7 @@ contract RoutingTest {
         vm.expectRevert("TY_ADMIN");
         registry.setAgentsPaused(true);
         vm.prank(address(99));
-        registry.setAgentsPaused(true);
-        vm.expectRevert("TY_AGENTS_PAUSED");
-        registry.settle(vault, f, m);
-        require(vault.sequence() == 1);
-        m[3] = 0;
-        m[4] = 0;
-        verifier.proveSnip36("", f, address(vault), m);
-        registry.settle(vault, f, m);
-        require(vault.sequence() == 2);
-    }
-
-    function testOwnerAndRegistryBoundaries() public {
-        vm.expectRevert("TY_INSTALLER");
-        registry.pin(42);
-        vm.expectRevert("TY_REGISTRY");
-        vault.consume(m);
-        vm.expectRevert("TY_OWNER");
-        vm.prank(address(45));
-        vault.setPaused(true);
-        vm.expectRevert("TY_POLICY_OWNER");
-        vm.prank(address(45));
-        registry.replacePolicy(vault, bytes32(uint256(37)), new bytes(35 * 32 + 28));
+        registry.renounceAdmin();
+        require(registry.admin() == address(0));
     }
 }

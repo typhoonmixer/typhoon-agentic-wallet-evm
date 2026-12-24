@@ -14,6 +14,7 @@ export const SETTLE_FUNCTION = {
     deposit: "depositSettle",
     create_open_note: "createOpenNoteSettle",
     private_transfer: "privateTransferSettle",
+    private_transfer_with_compute: "privateTransferWithComputeSettle",
     forced_transfer: "forcedTransferSettle",
     withdraw: "withdrawSettle",
     prove_reserve: "proveReserveSettle",
@@ -63,8 +64,9 @@ export async function planSettle(i) {
     if (BigInt(chainId) !== BigInt(st.chain_id))
         throw new Error(`the proof is for chain ${st.chain_id}, the node serves ${BigInt(chainId)}`);
     const verifier = "0x" + cfg[0].toString(16).padStart(40, "0");
-    if (cfg[1] !== facts[2])
-        throw new Error(`the proof's program hash 0x${facts[2].toString(16)} is not the pool's pinned 0x${cfg[1].toString(16)}`);
+    // the pool's program, or one its owner allowed beside it (a compute program: setProgramAllowed)
+    if (cfg[1] !== facts[2] && (await call(i.rpc, pool, encodeCall("programAllowed(uint256)", [w(facts[2])])))[0] !== 1n)
+        throw new Error(`the proof's program hash 0x${facts[2].toString(16)} is neither the pool's pinned 0x${cfg[1].toString(16)} nor an allowed one`);
     const base = facts[4];
     const now = BigInt(head);
     const lastBlock = base + validity[0];
@@ -83,7 +85,11 @@ export async function planSettle(i) {
     const settleArgs = i.name === "invoke"
         ? [ws(facts), ws(payload), ws(i.invokeData ?? (() => { throw new Error("invokeSettle needs invokeData (the adapter calldata)"); })()), { kind: "bytes", value: new Uint8Array(0) }]
         : [ws(facts), ws(payload), { kind: "bytes", value: new Uint8Array(0) }];
-    const settleTx = { to: pool, data: encodeCall(settleSig, settleArgs), label: SETTLE_FUNCTION[i.name] };
+    // `settleTo` / `settleSignature`: a contract that settles on the pool's behalf with the same
+    // arguments (a Typhoon vault's shieldSettle grants the deposit's exact allowance around it)
+    const settleTx = i.settleTo
+        ? { to: i.settleTo, data: encodeCall(i.settleSignature, settleArgs), label: i.settleSignature.split("(")[0] }
+        : { to: pool, data: encodeCall(settleSig, settleArgs), label: SETTLE_FUNCTION[i.name] };
     if (proven) {
         return { statementKey: key, alreadyProven: true, baseBlock: base, lastBlock, headBytes: 0, parts: 0, partsStoredAlready: 0, txs: [settleTx] };
     }

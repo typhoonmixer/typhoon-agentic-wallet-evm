@@ -75,7 +75,7 @@ async function setup() {
   const snip36_verifier = await deploy('Snip36Verifier', [w(stark)])
   const loader = await deploy('Snip36Loader')
   const mods = []
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 9; i++) {
     const code = readFileSync(upstream + '/yul/VeilDerive' + i + '.hex', 'utf8')
       .trim()
       .slice(2)
@@ -128,11 +128,22 @@ async function setup() {
     stdio: 'inherit',
   })
   d.veilProgram = t.load(temp + '/program.json').program_hash
-  const configure = (a) =>
-    send(pool, call('setProofConfig((address,uint256,uint256))', a, d.veilProgram, os))
-  await configure(snip36_verifier)
+  // The pool keeps the real verifier and its own program; Typhoon's compute program is allowed
+  // beside it once the registry exists (its runtime is in the program).
+  await send(pool, call('setProofConfig((address,uint256,uint256))', snip36_verifier, d.veilProgram, os))
   const registry = await deploy('TyphoonRegistry', [w(pool)])
   d.registryTyphoon = registry
+  writeFileSync(path, t.json(d))
+  execFileSync(
+    root + 'prover/target/release/typhoon-program',
+    [path, root + 'contracts/out/TyphoonVault.sol/TyphoonVault.json'],
+    { env: { PATH: process.env.PATH, TYPHOON_EVM_RPC_URL: url }, stdio: 'inherit' },
+  )
+  const preview = t.load(temp + '/typhoon-preview.json')
+  d.typhoonProgram = preview.program_hash
+  await send(pool, call('setProgramAllowed(uint256,bool)', d.typhoonProgram, 1))
+  assert.equal((await t.read(rpc, pool, 'programAllowed(uint256)', [d.typhoonProgram]))[0], 1n)
+  assert.deepEqual(await t.read(rpc, pool, 'proofConfig()'), [BigInt(snip36_verifier), BigInt(d.veilProgram), os])
   const agent = v.randomFelt(),
     signer = v.privateKeySigner(agent)
   await req('anvil_setBalance', signer.address, '0x56bc75e2d63100000')
@@ -161,24 +172,14 @@ async function setup() {
     env: { PATH: process.env.PATH, TYPHOON_EVM_RPC_URL: url },
     stdio: 'inherit',
   })
+  // a deployed vault gives the program pinned before any vault existed: one for every vault
   const live = t.load(temp + '/typhoon-program.json')
-  d.typhoonProgram = live.program_hash
-  execFileSync(
-    root + 'prover/target/release/typhoon-program',
-    [path, root + 'contracts/out/TyphoonVault.sol/TyphoonVault.json'],
-    {
-      env: { PATH: process.env.PATH, TYPHOON_EVM_RPC_URL: url },
-    },
-  )
-  const preview = t.load(temp + '/typhoon-preview.json')
   for (const field of ['program', 'program_hash', 'os_config_hash', 'vk_root'])
     assert.equal(live[field], preview[field], field)
   assert.equal(live.universe.at(-1).address, a.vault)
   assert.equal(live.universe.at(-1).code_hash, preview.universe.at(-1).code_hash)
-  console.log('Verified local deployment matches program preview')
-
-  await send(registry, call('pin(uint256)', d.typhoonProgram))
-  await configure(registry)
+  assert.equal(live.universe.at(-2).address, registry.toLowerCase())
+  console.log('Verified the live compute program equals the preview pinned on the pool')
   const tool = (...args) =>
     execFileSync(process.execPath, [root + 'contracts/script/owner.mjs', ...args], {
       env: { PATH: process.env.PATH, TYPHOON_EVM_RPC_URL: url },
@@ -221,9 +222,9 @@ async function setup() {
   const wallet = v.localWallet(agent, rpc)
   const ctx = (user) => t.context(rpc, { ...d, vault: user.vault }, user.k, signer)
   async function run(user, kind, recipient, amount) {
-    console.log('Proving', t.kinds[kind])
+    console.log('Proving', t.derives[kind])
     d.vault = user.vault
-    writeFileSync(path, t.json(d))
+    writeFileSync(path, t.json(t.proverManifest(d)))
     const c = await ctx(user)
     const request = await t.requestFor(
       c,
@@ -242,16 +243,21 @@ async function setup() {
     })
     console.log(
       'Settled',
-      t.kinds[kind],
+      t.derives[kind],
       receipts.map((r) => Number(r.gasUsed)),
     )
-    assert.equal((await ctx(user)).seq, c.seq + 1n)
+    // only a guarded transfer writes the record (the registry's privacyInvokeWithComputation)
+    assert.equal((await ctx(user)).seq, c.seq + (kind === 3 ? 1n : 0n))
     const last = plan.txs.at(-1)
-    await assert.rejects(req('eth_call', { to: last.to, data: last.data }, 'latest'), /TY_STALE/)
+    await assert.rejects(
+      req('eth_call', { to: last.to, data: last.data }, 'latest'),
+      [null, /VIEW_KEY_EXISTS/, /NOTE_EXISTS|AUTH_USED/, /AUTH_USED/][kind],
+    )
+    return { plan, statement: st }
   }
   const balance = async (user) =>
     v.spendableBalance((await ctx(user)).reader, BigInt(user.vault), user.k, BigInt(token))
-  writeFileSync(path, t.json(d))
+  writeFileSync(path, t.json(t.proverManifest(d)))
   const mining = setInterval(() => req('evm_mine').catch(() => {}), 2500)
   try {
     const result = await promisify(execFile)(
@@ -301,15 +307,18 @@ async function setup() {
   assert.equal((await ctx(a)).paused, false)
   console.log('Verified policy replacement, block window carry and registry pause')
 
+  await assert.rejects(t.requestFor(await ctx(a), 4, BigInt(token), BigInt(owner), 1n), /TY_PRIVATE_ONLY/)
   await assert.rejects(
-    t.requestFor(await ctx(a), 4, BigInt(token), BigInt(owner), 21n),
+    t.requestFor(await ctx(a), 3, BigInt(token), BigInt(b.vault), 21n),
     /TY_WINDOW/,
   )
-  // Confirm that omitting the friendly JS limit check does not weaken the
-  // actual Solidity check executed by the prover.
+  // Confirm that omitting the friendly JS limit check does not weaken the actual check the
+  // registry's guardrails derive makes inside the proof.
   const over = await ctx(a)
   over.info.rules[0].remaining = 55n
-  const request = await t.requestFor(over, 4, BigInt(token), BigInt(owner), 21n)
+  d.vault = a.vault
+  writeFileSync(path, t.json(t.proverManifest(d)))
+  const request = await t.requestFor(over, 3, BigInt(token), BigInt(b.vault), 21n)
   const refusal = spawnSync(root + 'prover/target/release/typhoon-evm-prover', [path], {
     env: { PATH: process.env.PATH, TYPHOON_EVM_RPC_URL: url },
     encoding: 'utf8',
@@ -320,12 +329,12 @@ async function setup() {
   assert.equal(refusal.stdout, '')
   assert.equal(cli('balance', token).spendable, '0.000000000000000065')
   assert.equal(cli('limits').rules[0].remaining, '0.00000000000000002')
-  assert.equal(cli('withdraw', token, owner, '0.00000000000000002').stage, 'preflight')
-  await run(a, 4, owner, 20n)
-  assert.equal((await t.read(rpc, token, 'balanceOf(address)', [owner]))[0], 20n)
+  await run(a, 3, b.vault, 20n)
+  assert.equal(await balance(b), 55n)
   assert.equal(await balance(a), 45n)
   assert.equal((await ctx(a)).info.remainingTransactions, 0n)
-  console.log('OK: 2 registrations, deposit, private transfer, withdrawal, counters, replay')
+  await assert.rejects(t.requestFor(await ctx(a), 3, BigInt(token), BigInt(b.vault), 1n), /TY_COUNT/)
+  console.log('OK: 2 registrations, shield, 2 guarded transfers, in-proof refusal, counters, replay')
 }
 try {
   await setup()

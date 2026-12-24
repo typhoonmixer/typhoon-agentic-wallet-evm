@@ -1,5 +1,5 @@
 {
-  "name": "typhoon-agent-wallet-evm",
+  "name": "typhoon-agentic-wallet-evm",
   "version": "0.1.0",
   "dependencies": {
     "@noble/curves": "1.9.7",

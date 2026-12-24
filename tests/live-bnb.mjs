@@ -11,14 +11,14 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { secp256k1 } from '../typhoon-agent-wallet-evm/node_modules/@noble/curves/secp256k1.js'
-import * as v from '../typhoon-agent-wallet-evm/vendor/veil/index.js'
-import * as t from '../typhoon-agent-wallet-evm/scripts/wallet.mjs'
-import { sponsored } from '../typhoon-agent-wallet-evm/scripts/bnb.mjs'
+import { secp256k1 } from '../typhoon-agentic-wallet-evm/node_modules/@noble/curves/secp256k1.js'
+import * as v from '../typhoon-agentic-wallet-evm/vendor/veil/index.js'
+import * as t from '../typhoon-agentic-wallet-evm/scripts/wallet.mjs'
+import { sponsored } from '../typhoon-agentic-wallet-evm/scripts/bnb.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const d = t.load(root + 'deployments/bnb/deployment.json')
-const priv = join(homedir(), '.config/typhoon-agent-wallet-evm/bnb-deployment/')
+const priv = join(homedir(), '.config/typhoon-agentic-wallet-evm/bnb-deployment/')
 const secretPath = priv + 'live.secret.json'
 const statePath = root + 'deployments/bnb/live.json'
 const rpcUrl = process.env.BNB_RPC_URL || 'https://bsc-testnet-rpc.publicnode.com'

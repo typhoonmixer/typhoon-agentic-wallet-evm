@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { checkOwnerActions } from './owner-actions.mjs'
-import * as v from '../typhoon-agent-wallet-evm/vendor/veil/index.js'
-import * as t from '../typhoon-agent-wallet-evm/scripts/wallet.mjs'
+import * as v from '../typhoon-agentic-wallet-evm/vendor/veil/index.js'
+import * as t from '../typhoon-agentic-wallet-evm/scripts/wallet.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const upstream = (process.env.VEIL_SOURCE ?? root + '../../proof2-evm') + '/solidity'
@@ -215,7 +215,7 @@ async function setup() {
     JSON.parse(
       execFileSync(
         process.execPath,
-        [root + 'typhoon-agent-wallet-evm/scripts/typhoon-evm.mjs', ...args],
+        [root + 'typhoon-agentic-wallet-evm/scripts/typhoon-evm.mjs', ...args],
         { env: { PATH: process.env.PATH, TYPHOON_EVM_SETUP: secret } },
       ),
     )
@@ -262,7 +262,7 @@ async function setup() {
   try {
     const result = await promisify(execFile)(
       process.execPath,
-      [root + 'typhoon-agent-wallet-evm/scripts/typhoon-evm.mjs', 'register', '--send'],
+      [root + 'typhoon-agentic-wallet-evm/scripts/typhoon-evm.mjs', 'register', '--send'],
       { env: { PATH: process.env.PATH, TYPHOON_EVM_SETUP: secret } },
     )
     assert.equal(JSON.parse(result.stdout).stage, 'settled')

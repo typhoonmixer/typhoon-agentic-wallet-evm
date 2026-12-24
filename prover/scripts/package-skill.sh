@@ -2,7 +2,7 @@
 # Package a single native build. Keep local wallet state and dependency trees out.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-skill=typhoon-agent-wallet-evm
+skill=typhoon-agentic-wallet-evm
 platform=$(node -p 'process.platform + "-" + process.arch')
 binary="$skill/bin/typhoon-evm-prover-$platform"
 archive="$skill-$platform.tar.gz"

@@ -17,8 +17,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import * as v from '../typhoon-agent-wallet-evm/vendor/veil/index.js'
-import * as t from '../typhoon-agent-wallet-evm/scripts/wallet.mjs'
+import * as v from '../typhoon-agentic-wallet-evm/vendor/veil/index.js'
+import * as t from '../typhoon-agentic-wallet-evm/scripts/wallet.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const veil = process.env.VEIL_SOURCE || join(root, '../../proof2-evm')
@@ -33,7 +33,7 @@ const REUSED = {
   token1: '0xae13d989dac2f0debff460ac112a837c89baa7cd', // WBNB
 }
 const out = root + 'deployments/bnb/'
-const priv = join(homedir(), '.config/typhoon-agent-wallet-evm/bnb-deployment/')
+const priv = join(homedir(), '.config/typhoon-agentic-wallet-evm/bnb-deployment/')
 const path = out + 'deployment.json'
 const journal = out + 'receipts.json'
 const chain = 97n

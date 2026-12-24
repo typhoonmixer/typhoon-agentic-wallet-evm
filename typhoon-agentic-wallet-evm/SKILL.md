@@ -1,5 +1,5 @@
 ---
-name: typhoon-agent-wallet-evm
+name: typhoon-agentic-wallet-evm
 description: Register a Typhoon vault, shield test WBNB and send guarded private transfers on BNB Chain testnet using local proofs.
 ---
 
@@ -11,7 +11,7 @@ Use test funds only on chain 97. Download a fresh setup file from the BNB testne
 
 1. Check for the owner-provided setup before building. If it is absent, request secure provisioning first.
 2. Run `node scripts/typhoon-evm.mjs install` once. It installs the locked dependencies and builds the native prover if missing. A fresh source build needs Rustup, Git, Bash and the pinned Rust nightly. On x86-64 use an x86-64-v3 CPU and leave at least 4 GB free.
-3. Use the owner-provided private setup at `~/.config/typhoon-agent-wallet-evm/setup.secret.json` or the path in `TYPHOON_EVM_SETUP`. If the owner downloaded `typhoon-setup-<agent name>.secret.json` from the dashboard, move that file there (create the folder with mode 0700) and set it to mode 0600 without opening it. Require owner-only file permissions. Never read the secrets into chat, print them, pass them as command arguments or ask for a private key. Never send the derive to a node or remote prover.
+3. Use the owner-provided private setup at `~/.config/typhoon-agentic-wallet-evm/setup.secret.json` or the path in `TYPHOON_EVM_SETUP`. If the owner downloaded `typhoon-setup-<agent name>.secret.json` from the dashboard, move that file there (create the folder with mode 0700) and set it to mode 0600 without opening it. Require owner-only file permissions. Never read the secrets into chat, print them, pass them as command arguments or ask for a private key. Never send the derive to a node or remote prover.
 4. Run `node scripts/typhoon-evm.mjs status` and `node scripts/typhoon-evm.mjs limits`. If setup is missing, request the owner-provisioned setup file via a secure channel. A Veil-only deployment needs the Typhoon registry, program pin and owner-created vault first. Do not change the pool configuration.
 5. Use `node scripts/typhoon-evm.mjs balance TOKEN` for one asset. Report private spendable balance separately from public vault funds and the agent's gas balance.
 

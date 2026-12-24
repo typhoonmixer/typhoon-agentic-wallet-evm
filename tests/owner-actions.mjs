@@ -1,7 +1,7 @@
 // Exercise signing with Anvil's independent typed-data encoder on its local test keys.
 import assert from 'node:assert/strict'
-import * as v from '../typhoon-agent-wallet-evm/vendor/veil/index.js'
-import * as t from '../typhoon-agent-wallet-evm/scripts/wallet.mjs'
+import * as v from '../typhoon-agentic-wallet-evm/vendor/veil/index.js'
+import * as t from '../typhoon-agentic-wallet-evm/scripts/wallet.mjs'
 
 export async function checkOwnerActions({ req, send, registry, rpc }) {
   assert.equal(BigInt(await req('eth_chainId')), 31337n)

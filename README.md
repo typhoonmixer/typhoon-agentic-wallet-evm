@@ -9,7 +9,7 @@
 | registry `privacy_invoke_with_computation` (settle) | registry `privacyInvokeWithComputation` (settle) |
 | vault `is_custom_signature_valid` sees the calls | vault `isValidVeilAuthorization` is told the derive and its target |
 
-Download the [Linux x86-64 skill](typhoon-agent-wallet-evm-linux-x64.tar.gz) and follow [the setup steps](typhoon-agent-wallet-evm/SKILL.md). The deployment is in [deployments/bnb/deployment.json](deployments/bnb/deployment.json).
+Download the [Linux x86-64 skill](typhoon-agentic-wallet-evm-linux-x64.tar.gz) and follow [the setup steps](typhoon-agentic-wallet-evm/SKILL.md). The deployment is in [deployments/bnb/deployment.json](deployments/bnb/deployment.json).
 
 ## How a guarded transfer works
 
@@ -44,7 +44,7 @@ The pool keeps its own SNIP-36 verifier and program. An EVM proof commits to the
 Use Foundry with Solidity 0.8.28, Node 24, the pinned Rust toolchain and an x86-64-v3 CPU. The full flow also needs the proof2-evm Solidity artifacts, the Yul module hex files and its `chain_program` example binary.
 
 ```sh
-(cd typhoon-agent-wallet-evm && npm ci --ignore-scripts && npm test)
+(cd typhoon-agentic-wallet-evm && npm ci --ignore-scripts && npm test)
 (cd contracts && forge test)
 prover/scripts/build.sh
 node tests/local.mjs

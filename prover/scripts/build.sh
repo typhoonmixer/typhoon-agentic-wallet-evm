@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 bash scripts/setup-low-memory-stwo.sh
 cargo build --release --locked --bins
 platform=$(node -p 'process.platform + "-" + process.arch')
-dir=../typhoon-agent-wallet-evm/bin
+dir=../typhoon-agentic-wallet-evm/bin
 mkdir -p "$dir"
 dest="$dir/typhoon-evm-prover-$platform"
 install -m 755 target/release/typhoon-evm-prover "$dest"

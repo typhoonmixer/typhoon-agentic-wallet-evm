@@ -2,8 +2,8 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import * as v from '../../typhoon-agent-wallet-evm/vendor/veil/index.js'
-import * as t from '../../typhoon-agent-wallet-evm/scripts/wallet.mjs'
+import * as v from '../../typhoon-agentic-wallet-evm/vendor/veil/index.js'
+import * as t from '../../typhoon-agentic-wallet-evm/scripts/wallet.mjs'
 
 const [op, ...args] = process.argv.slice(2)
 const usage =

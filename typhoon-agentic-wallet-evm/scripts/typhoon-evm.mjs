@@ -59,7 +59,7 @@ async function main(argv) {
     throw Error(help)
   const config = resolve(
     process.env.TYPHOON_EVM_SETUP ||
-      join(homedir(), '.config/typhoon-agent-wallet-evm/setup.secret.json'),
+      join(homedir(), '.config/typhoon-agentic-wallet-evm/setup.secret.json'),
   )
   if (!existsSync(config)) throw Error('Missing private Typhoon EVM setup')
   const st = statSync(config)

@@ -8,3 +8,5 @@ node_modules/
 *.key
 *.secret.json
 /deployments/local/
+/typhoon-agentic-wallet-evm/bin/
+/typhoon-releases-evm/

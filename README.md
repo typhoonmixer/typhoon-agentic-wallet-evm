@@ -9,7 +9,7 @@
 | registry `privacy_invoke_with_computation` (settle) | registry `privacyInvokeWithComputation` (settle) |
 | vault `is_custom_signature_valid` sees the calls | vault `isValidVeilAuthorization` is told the derive and its target |
 
-Download the [Linux x86-64 skill](typhoon-agentic-wallet-evm-linux-x64.tar.gz) and follow [the setup steps](typhoon-agentic-wallet-evm/SKILL.md). The deployment is in [deployments/bnb/deployment.json](deployments/bnb/deployment.json).
+Install it with `npx skills add typhoonmixer/typhoon-agentic-wallet-evm` (or download [the skill](typhoon-agentic-wallet-evm.tar.gz)) and follow [the setup steps](typhoon-agentic-wallet-evm/SKILL.md). Its `install` downloads the prover for Linux, macOS or Windows from typhoonmixer/typhoon-releases-evm, built from typhoonmixer/typhoon-agentic-prover-evm. The deployment is in [deployments/bnb/deployment.json](deployments/bnb/deployment.json).
 
 ## How a guarded transfer works
 

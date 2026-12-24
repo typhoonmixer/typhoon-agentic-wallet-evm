@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { nativeProver } from './native.mjs'
+import { ensureProver, nativeProver, platform } from './native.mjs'
 import { statSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve, dirname, join } from 'node:path'
@@ -25,19 +25,23 @@ async function main(argv) {
       {
         cwd: skill,
         stdio: 'inherit',
+        // npm is npm.cmd on Windows, which only a shell runs.
+        shell: process.platform === 'win32',
       },
     )
     if (run.status !== 0) throw Error('Locked package installation failed')
-    const binary = nativeProver()
-    if (!existsSync(binary)) {
+    // The prover: kept if already in bin/, else the build for this OS is downloaded (pinned SHA-256).
+    const prover = await ensureProver()
+    // No published build for this machine: a source checkout builds its own.
+    if (!prover.ready && !existsSync(nativeProver())) {
       const build = spawnSync('bash', ['scripts/build.sh'], {
         cwd: join(skill, '../prover'),
         stdio: 'inherit',
       })
-      if (build.status !== 0) throw Error('Native prover build failed')
+      if (build.status !== 0) throw Error(`No published prover for ${platform}, and the source build failed`)
     }
     if (!existsSync(nativeProver())) throw Error('Missing native prover')
-    return { installed: true }
+    return { installed: true, prover: { platform, downloaded: prover.downloaded ?? false } }
   }
   const mode = ['--send', '--prove'].includes(args.at(-1))
     ? args.pop()
@@ -242,6 +246,8 @@ async function main(argv) {
     recipient: recipient ? t.address(recipient) : undefined,
   }
   if (mode === '--check') return { ...summary, stage: 'preflight', sent: false }
+  // Before proving: the prover in bin/, downloaded for this OS if it isn't there yet.
+  await ensureProver()
   const statement = t.prove(
     process.env.TYPHOON_EVM_PROOF_RPC_URL ||
       (chain === 97n ? 'https://api.zan.top/bsc-testnet' : rpcUrl),

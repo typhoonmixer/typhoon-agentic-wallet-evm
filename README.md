@@ -21,8 +21,8 @@ The pool keeps its own SNIP-36 verifier and program. An EVM proof commits to the
 
 ## Veil sources
 
-- EVM: `../../proof2-evm` (branch `feature/privacy-compute`). The pool, its Yul derive modules (module 8 is the compute transfer), the Solidity reference port, the compute frame layout in the prover and `chain_program` for compute programs. Set `VEIL_SOURCE` if that checkout is elsewhere.
-- Cairo: `../../veil_contracts` (branch `feature/privacy-compute`). `VeilERC3643.private_transfer_with_compute_derive` / `_settle`, `IVeilComputeTarget`, `IVeilAccount`.
+- EVM: `../../proof2-evm` (branch `master`). The pool, its Yul derive modules (module 8 is the compute transfer), the Solidity reference port, the compute frame layout in the prover and `chain_program` for compute programs. Set `VEIL_SOURCE` if that checkout is elsewhere.
+- Cairo: `../../veil_contracts` (branch `main`). `VeilERC3643.private_transfer_with_compute_derive` / `_settle`, `IVeilComputeTarget`, `IVeilAccount`.
 
 ## Tested
 

@@ -12,7 +12,7 @@ export const derives = [null, 'register_viewing_key', 'deposit', 'private_transf
 // A vault signs through Veil's account opt-in (IVeilAccount): the pool tells it the derive and
 // the compute target, and it honors the agent's key only for these three.
 export const ACCOUNT_AUTH = v.shortString('VEIL_ACCOUNT_AUTH')
-export const RESULT_LEN = 15n
+export const RESULT_LEN = 14n
 export const w = (value) => ({ kind: 'word', value: BigInt(value) })
 export const ws = (value) => ({ kind: 'words', value })
 export const bytes = (value) => ({ kind: 'bytes', value })
@@ -137,12 +137,47 @@ export function createVaultCall(agent, k, policy) {
   ])
 }
 
-export function counters(state, chain, vault, k, policy, now) {
-  const [salt, ...encrypted] = state
-  if (encrypted.length !== 11) throw Error('Invalid spend state')
-  const used = encrypted.map((c, i) => c ^ (digest(DOMAIN, chain, vault, k, salt, BigInt(i)) & mask))
-  return !salt || used[0] < now - now % policy[3] ? Array(11).fill(0n) : used
+// ---- The spend record (Guardrails.sol `slotOf`, `seal`, `mask`): one write-once slot per payment ----
+
+const MASK250 = (1n << 250n) - 1n
+const EMPTY = Array(11).fill(0n)
+/**
+ * The key Veil's pool hands the registry for this vault. It hashes the viewing key, so it is as
+ * secret: whoever has it can tell which payments are this vault's.
+ */
+export const identityKey = (vault, k, registry) =>
+  digest(v.shortString('VEIL_IDENTITY_KEY'), BigInt(vault), k, BigInt(registry)) & MASK250
+/** The slot payment `index` writes. Without the identity key it is a random number. */
+export const slotOf = (id, chain, index) => digest(v.shortString('TY_SLOT'), chain, id, index) & mask
+/** The record in the slot of payment `index`, opened and checked: its 11 counters. */
+export function openRecord(id, chain, index, [salt, ...masked]) {
+  if (masked.length !== 11 || !salt) throw Error('TY_SLOT_GAP')
+  const used = masked.map((c, i) => c ^ (digest(v.shortString('TY_MASK'), chain, id, index, salt, BigInt(i)) & mask))
+  if ((digest(v.shortString('TY_SEAL'), chain, id, index, ...used) & mask) !== salt) throw Error('TY_RECORD')
+  return used
 }
+/** What still counts at block `now`: nothing once the policy's window rolled over. */
+export const inWindow = (used, policy, now) => (used[0] < now - now % policy[3] ? EMPTY : used)
+/**
+ * How many payments the vault has made, which is the index of its next one. Slots are written in
+ * order, so probe further and further, then narrow. `written(indices)` says which are taken.
+ */
+export async function paymentCount(written) {
+  let low = 0n, // every slot below is written
+    high = 1n << 32n // free, or never reached
+  let probe = Array.from({ length: 33 }, (_, i) => (1n << BigInt(i)) - 1n)
+  for (;;) {
+    const taken = await written(probe)
+    const free = taken.indexOf(false)
+    if (free !== 0) low = probe.at(free < 0 ? -1 : free - 1) + 1n
+    if (free >= 0) high = probe[free]
+    if (low >= high) return low
+    const step = (high - low + 31n) / 32n
+    probe = []
+    for (let i = low; i < high; i += step) probe.push(i)
+  }
+}
+
 export function limits(envelope, used, now) {
   const policy = envelope.slice(1)
   const [version, expiry, period, count, flags, n] = policy
@@ -204,7 +239,16 @@ export async function context(rpc, d, k, signer, role = 0n) {
     pool = checkAddress(d.pool),
     registry = checkAddress(d.registryTyphoon)
   const query = (sig, to = d.vault, args = []) => read(rpc, to, sig, args, reader.tag)
-  const [[reg], [p], [wallet], [key], [seq], [paused], [valid], [commit], state, enc, base, [allowed], view, [globalPause]] =
+  // The vault's record is found by its slots, computed here: nothing on-chain ties them to the vault.
+  const id = identityKey(vault, k, registry)
+  const slot = (index) => slotOf(id, chain, index)
+  const written = async (indices) => {
+    const data = v.encodeCall('written(uint256[])', [ws(indices.map(slot))])
+    const [, n, ...taken] = v.decodeWords(await rpc.request('eth_call', [{ to: d.registryTyphoon, data }, reader.tag]))
+    if (Number(n) !== indices.length || taken.length !== indices.length) throw Error('Invalid spend record')
+    return taken.map((x) => x === 1n)
+  }
+  const [[reg], [p], [wallet], [key], [seq], [paused], [valid], [commit], index, enc, base, [allowed], view, [globalPause]] =
     await Promise.all([
       query('registry()'),
       query('pool()'),
@@ -214,17 +258,16 @@ export async function context(rpc, d, k, signer, role = 0n) {
       query('paused()'),
       query('isVault(address)', d.registryTyphoon, [vault]),
       query('policyHash()'),
-      query('spendState()'),
+      paymentCount(written),
       query('encryptedPolicy(address)', d.registryTyphoon, [vault]),
       query('proofConfig()', d.pool),
       query('programAllowed(uint256)', d.pool, [BigInt(d.typhoonProgram)]),
       reader.viewingPublicKey(vault),
       query("agentsPaused()", d.registryTyphoon),
     ])
+  if (reg !== registry || valid !== 1n) throw Error('TY_OTHER_REGISTRY')
   if (
-    reg !== registry ||
     p !== pool ||
-    valid !== 1n ||
     wallet !== BigInt(signer.address) ||
     key !== digest(k)
   )
@@ -241,7 +284,9 @@ export async function context(rpc, d, k, signer, role = 0n) {
     throw Error('Unexpected vault owner')
   const encrypted = v.concatBytes(enc.slice(2).map(v.word)).slice(0, Number(enc[1]))
   const policy = decryptPolicy(encrypted, k, commit)
-  const used = counters(state, chain, vault, k, policy, reader.block)
+  const previous = index
+    ? openRecord(id, chain, index - 1n, await query('record(uint256)', d.registryTyphoon, [slot(index - 1n)]))
+    : EMPTY
   return {
     reader,
     vault,
@@ -249,18 +294,30 @@ export async function context(rpc, d, k, signer, role = 0n) {
     pool,
     registry,
     seq,
+    // the next payment: its number, the slot its record goes to, and the counters it continues from
+    index,
+    slot: slot(index),
+    previous,
     paused: !role && (!!paused || !!globalPause),
     registered: !!view,
     role,
     signer,
     k,
     policy,
-    info: limits(policy, used, reader.block),
+    info: limits(policy, inWindow(previous, policy, reader.block), reader.block),
   }
 }
 
+/** Whether the vault has its own channel for `token`, where the change of its payments returns. Only a
+ *  shield of its own opens it: being funded privately never does. */
+export async function ownTokenOpen({ reader, vault, k }, token) {
+  const key = v.publicViewingKey(k)
+  const [open] = await reader.subchannelMarkers([v.subchannelMarker(vault, v.channelKey(vault, k, vault, key), token, key)])
+  return open
+}
+
 export async function requestFor(ctx, kind, token, recipient, amount) {
-  const { reader, vault, chain, pool, registry, seq, paused, registered, role, signer, k: pvk, policy, info } = ctx
+  const { reader, vault, chain, pool, registry, seq, index, previous, paused, registered, role, signer, k: pvk, policy, info } = ctx
   if (paused && !role) throw Error('TY_PAUSED')
   // Veil's compute-and-invoke exists for private transfers: the vault never lets the agent's key
   // sign a withdrawal.
@@ -284,10 +341,11 @@ export async function requestFor(ctx, kind, token, recipient, amount) {
       subchannelSalt: f(),
       recipientNoteSalt: salt(),
       changeNoteSalt: salt(),
-      // the guardrails derive's input: the vault, its viewing key and its policy envelope
+      // the guardrails derive's private input: the vault, its viewing key, which payment this is,
+      // the counters the last one left and the policy envelope
       target: registry,
       blockNumber: reader.block,
-      computeData: [vault, pvk, ...policy],
+      computeData: [vault, pvk, index, ...previous, ...policy],
       invokeData: [],
     }),
   ][kind]?.()
@@ -323,8 +381,9 @@ export function prove(url, path, req, programHash) {
   return JSON.parse(run.stdout)
 }
 // What a proven action must be before anything is sent: this vault's registration or shield, or
-// its guarded transfer whose compute part is exactly the registry's record at this sequence.
-export function checkStatement(d, kind, seq, st) {
+// its guarded transfer whose compute part is exactly the registry's record in this payment's slot.
+// Everything in the statement becomes public, so a transfer must not name the vault that pays.
+export function checkStatement(d, kind, slot, st) {
   const payload = st.payload.map(BigInt),
     facts = st.facts.map(BigInt),
     vault = BigInt(d.vault)
@@ -341,14 +400,14 @@ export function checkStatement(d, kind, seq, st) {
     payload[at + 2] !== RESULT_LEN ||
     payload[at + 3] !== 0n ||
     payload[at + 4] !== DOMAIN ||
-    payload[at + 5] !== vault ||
-    payload[at + 6] !== seq ||
+    payload[at + 5] !== slot ||
     payload.length !== at + 4 + Number(RESULT_LEN)
   )
     throw Error('Unexpected proven action')
+  if (payload.includes(vault)) throw Error('TY_PAYER_EXPOSED')
 }
-export async function plan(rpc, d, kind, seq, st) {
-  checkStatement(d, kind, seq, st)
+export async function plan(rpc, d, kind, slot, st) {
+  checkStatement(d, kind, slot, st)
   const facts = st.facts.map(BigInt)
   const head = BigInt(await rpc.request('eth_blockNumber', []))
   if (head <= facts[4])

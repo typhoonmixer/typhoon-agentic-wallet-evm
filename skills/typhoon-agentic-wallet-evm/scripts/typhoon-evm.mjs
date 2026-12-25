@@ -14,6 +14,23 @@ typhoon-evm transfer|withdraw TOKEN RECIPIENT AMOUNT [--prove|--send]
 TOKEN and RECIPIENT are EVM addresses. AMOUNT is a decimal token amount.
 Default is a local preflight. --prove makes a proof locally. --send broadcasts.
 Set TYPHOON_EVM_SETUP to the path of your private setup JSON.`
+// What to do about each error an agent can act on, printed beside it.
+const NEXT = {
+  TY_OTHER_REGISTRY:
+    'This agent was created on other Typhoon contracts than this skill uses. Ask your owner to create a new agent in the dashboard and to give you its setup file.',
+  TY_PAYER_EXPOSED:
+    "Set \"sponsor\": true in the setup file so Typhoon's paymaster sends the payment. Without it, add a \"gasKey\" for a funded account that is not the agent's.",
+  TY_SLOT_USED:
+    'Another payment of this vault settled first, so this one did not. Run status and balance, then send again only if it is still due.',
+  TY_AGENTS_PAUSED: 'Typhoon has stopped all agents for now. Nothing was sent. Tell your owner and try again later.',
+  TY_PAUSED: 'Your owner paused this agent. Nothing was sent. Ask them to resume it.',
+  RELAY_BUSY: "Typhoon's paymaster is busy with other agents. Nothing was sent. Wait a minute, then run the same command again.",
+  TY_SETUP_UNFINISHED:
+    'The vault cannot pay yet. Run `node scripts/typhoon-evm.mjs register --send`: it does only what is left of the setup. That shows the vault on-chain, so wait a few minutes before paying: a payment right behind it would be easy to connect with it.',
+  TY_TOKEN_CHANNEL:
+    'This vault never shielded this token, and the change of a payment needs that. Shield any amount of it with `deposit`, wait a few minutes, then pay.',
+}
+const SETUP = 'Run `node scripts/typhoon-evm.mjs register --send`: it finishes the setup, and can be run again safely.'
 
 async function main(argv) {
   const [action, ...args] = argv
@@ -132,7 +149,9 @@ async function main(argv) {
       const { writeFileSync } = await import('node:fs')
       writeFileSync(path, t.json(d), { flag: 'wx', mode: 0o600 })
     }
-    if (t.json(t.load(path)) !== t.json(d)) throw Error('BNB_MANIFEST_MISMATCH')
+    const known = t.load(path)
+    if (known.registryTyphoon !== d.registryTyphoon) throw Error('TY_OTHER_REGISTRY')
+    if (t.json(known) !== t.json(d)) throw Error('BNB_MANIFEST_MISMATCH')
   } else d = t.load(path)
   if (!d.vault || !d.registryTyphoon || !d.typhoonProgram)
     throw Error('Typhoon is not configured on this Veil deployment')
@@ -141,20 +160,25 @@ async function main(argv) {
   const rpc = v.httpRpc(rpcUrl)
   const signer = v.privateKeySigner(agentKey)
   const ctx = await t.context(rpc, d, k, signer)
-  const { reader, seq, info, vault, registered, chain, paused } = ctx
+  const { reader, index, info, vault, registered, chain, paused } = ctx
   if (action === 'withdraw') throw Error('TY_PRIVATE_ONLY')
   const base = {
     chain,
     vault: d.vault,
-    sequence: seq,
+    payments: index,
     paused,
     registered,
     block: reader.block,
   }
+  // The token this deployment pays in: setting the vault up also opens its own channel for it.
+  const main = d.token1 ? t.checkAddress(d.token1) : undefined
   if (action === 'status') {
     const [poolPaused] = await t.read(rpc, d.pool, 'paused()', [], reader.tag)
+    const ready = registered && (!main || (await t.ownTokenOpen(ctx, main)))
     return {
       ...base,
+      ready,
+      ...(ready ? {} : { next: SETUP }),
       pool: d.pool,
       poolPaused: !!poolPaused,
       agent: signer.address,
@@ -192,8 +216,6 @@ async function main(argv) {
     )
     return { ...base, ...info, rules }
   }
-  if (action === 'register' && registered)
-    return { ...base, alreadyRegistered: true }
   const token = args.length ? t.checkAddress(args[0]) : undefined
   const decimals = token ? await precision(token) : undefined
   if (action === 'balance') {
@@ -237,7 +259,25 @@ async function main(argv) {
     )
     if (!allowed) throw Error('TOKEN_NOT_ALLOWED')
   }
-  const request = await t.requestFor(ctx, kind, token, recipient, amount)
+  // Who sends it is public. The agent's address is too, as its vault's agent, so a payment it sent
+  // itself would name the payer: without the paymaster, a payment needs an account of its own.
+  const relayed = chain === 97n && setup.sponsor !== false
+  const gasKey = setup.gasKey ?? agentKey
+  if (!/^0x[0-9a-fA-F]{64}$/.test(gasKey)) throw Error('Invalid key format')
+  if (kind === 3 && mode === '--send' && !relayed && v.privateKeySigner(gasKey).address === signer.address)
+    throw Error('TY_PAYER_EXPOSED')
+  // What this command proves, in order. The change of a payment returns to the vault's own channel for
+  // its token, which only a shield of its own opens: being funded privately never does. So the setup
+  // ends with a shield of 1 wei. It names the vault, as registering did, so it is made then and never
+  // just before a payment.
+  const steps = kind === 1 && registered ? [] : [kind]
+  if (kind === 1 && main && !(registered && (await t.ownTokenOpen(ctx, main)))) steps.push(2)
+  if (!steps.length) return { ...base, ready: true, alreadyRegistered: true }
+  const requestOf = (c, step) =>
+    kind === 1 && step === 2 ? t.requestFor(c, 2, main, undefined, 1n) : t.requestFor(c, step, token, recipient, amount)
+  const request = await requestOf(ctx, steps[0])
+  if (kind === 3 && !(await t.ownTokenOpen(ctx, token)))
+    throw Error(token === main ? 'TY_SETUP_UNFINISHED' : 'TY_TOKEN_CHANNEL')
   const summary = {
     ...base,
     action,
@@ -245,59 +285,80 @@ async function main(argv) {
     amount: args.at(-1),
     recipient: recipient ? t.address(recipient) : undefined,
   }
-  if (mode === '--check') return { ...summary, stage: 'preflight', sent: false }
+  if (mode === '--check') return { ...summary, proofs: steps.length, stage: 'preflight', sent: false }
   // Before proving: the prover in bin/, downloaded for this OS if it isn't there yet.
   await ensureProver()
-  const statement = t.prove(
-    process.env.TYPHOON_EVM_PROOF_RPC_URL ||
-      (chain === 97n ? 'https://api.zan.top/bsc-testnet' : rpcUrl),
-    path,
-    request,
-    d.typhoonProgram,
-  )
+  const prove = (req) =>
+    t.prove(
+      process.env.TYPHOON_EVM_PROOF_RPC_URL ||
+        (chain === 97n ? 'https://api.zan.top/bsc-testnet' : rpcUrl),
+      path,
+      req,
+      d.typhoonProgram,
+    )
   if (mode === '--prove')
     return {
       ...summary,
       stage: 'proved',
       sent: false,
-      proofBlock: statement.block_number,
+      // with a second proof to make, only the first: the other needs it settled
+      proved: t.derives[steps[0]],
+      proofBlock: prove(request).block_number,
     }
-  if (chain === 97n && setup.sponsor !== false) {
-    const { sponsored } = await import('./bnb.mjs')
-    const transactionHash = await sponsored(
-      rpc,
-      d,
-      statement,
-      signer,
-      seq,
-      kind,
-    )
-    return { ...summary, stage: 'settled', sent: true, transactionHash }
+  const settle = async (c, step, req) => {
+    const statement = prove(req)
+    if (relayed) {
+      const { sponsored } = await import('./bnb.mjs')
+      return sponsored(rpc, d, statement, signer, c.slot, step)
+    }
+    const plan = await t.plan(rpc, d, step, c.slot, statement)
+    if (step === 3 && (await t.read(rpc, d.registryTyphoon, 'record(uint256)', [c.slot]))[0]) throw Error('TY_SLOT_USED')
+    const wallet = v.localWallet(gasKey, rpc)
+    // Verify chain at signing time too. A dedicated gas account should hold
+    // only the native token budget the owner intends to risk on fees.
+    const requestWallet = wallet.request.bind(wallet)
+    wallet.request = async (r) => {
+      if (
+        r.method === 'eth_sendTransaction' &&
+        BigInt(await rpc.request('eth_chainId', [])) !== chain
+      )
+        throw Error('Wrong chain')
+      return requestWallet(r)
+    }
+    const txs = [...plan.txs]
+    // The 1 wei the setup shields; the paymaster gives it otherwise.
+    if (kind === 1 && step === 2) {
+      const call = (sig, ...args) => ({ to: t.address(main), data: v.encodeCall(sig, args.map(t.w)), gas: 90000n })
+      const [held] = await t.read(rpc, t.address(main), 'balanceOf(address)', [vault])
+      if (!held) txs.unshift({ ...call('deposit()'), value: 1n }, call('transfer(address,uint256)', vault, 1n))
+    }
+    const receipts = await v.sendTransactions(wallet, txs, {
+      onLog: (line) => console.error(line),
+    })
+    return receipts.at(-1).hash
   }
-  const plan = await t.plan(rpc, d, kind, seq, statement)
-  const [current] = await t.read(rpc, d.vault, 'sequence()')
-  if (current !== seq) throw Error('TY_STALE')
-  const wallet = v.localWallet(agentKey, rpc)
-  // Verify chain at signing time too. A dedicated gas account should hold
-  // only the native token budget the owner intends to risk on fees.
-  const requestWallet = wallet.request.bind(wallet)
-  wallet.request = async (r) => {
-    if (
-      r.method === 'eth_sendTransaction' &&
-      BigInt(await rpc.request('eth_chainId', [])) !== chain
-    )
-      throw Error('Wrong chain')
-    return requestWallet(r)
+  // The state after the registration, once the node shows it.
+  const afterRegistering = async () => {
+    for (let i = 0; i < 40; i++) {
+      const c = await t.context(rpc, d, k, signer)
+      if (c.registered) return c
+      await new Promise((r) => setTimeout(r, 750))
+    }
+    throw Error('The node does not show the last transaction yet')
   }
-  const receipts = await v.sendTransactions(wallet, plan.txs, {
-    onLog: (line) => console.error(line),
-  })
-  return {
-    ...summary,
-    stage: 'settled',
-    sent: true,
-    transactionHash: receipts.at(-1).hash,
+  let c = ctx
+  let transactionHash
+  for (const [i, step] of steps.entries()) {
+    try {
+      if (i) c = await afterRegistering()
+      transactionHash = await settle(c, step, i ? await requestOf(c, step) : request)
+    } catch (e) {
+      if (kind !== 1 || (!i && !registered)) throw e
+      console.error(String(e.message).replace(/[a-f0-9]{45,}/gi, '[redacted]').slice(0, 200))
+      throw Error('TY_SETUP_UNFINISHED')
+    }
   }
+  return { ...summary, ...(kind === 1 ? { registered: true, ready: true } : {}), stage: 'settled', sent: true, transactionHash }
 }
 
 try {
@@ -320,6 +381,7 @@ try {
         (safe
           ? message
           : 'Wallet operation failed. Check configuration, RPC, Veil eligibility and transaction receipts.'),
+      ...(NEXT[code] ? { next: NEXT[code] } : {}),
     }),
   )
   process.exitCode = 1

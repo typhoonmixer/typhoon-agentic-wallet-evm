@@ -1,11 +1,11 @@
 {
   "chain_id": 97,
-  "deploy_block": 150266134,
-  "pool": "0xa98c8cd6ce27d774b1f8a4f639a46f1e52839a7a",
-  "factory": "0x75284ef566cb6e60d0b8856fe53fb308d438b0e9",
-  "implementation": "0xcee0d3066c471398d677426238a5e00699a86661",
+  "deploy_block": 150659215,
+  "pool": "0x8045c4c3101d8c356718d5152f0603bcb177762f",
+  "factory": "0xcd487469da6b4bff5cd90682b4d2c57a025dc16f",
+  "implementation": "0x237897ed6eeb06313f17de6aeb989053cb928918",
   "admin": "0x5626689340cd3022b14881ed49b7d203caa328ef",
-  "dvp": "0xb60b7a2219a2813beb6bbe64a010ccfc1a602a2c",
+  "dvp": "0x6bb8d228e359cb6b2ab84d2a40b4f279e1210bae",
   "modules": [
     "0x390d8c28f7b8bf3ccc74634b3306f4f233d4a837",
     "0x5f7c4fc5a366aaac503155bc4569f981d88346c5",
@@ -15,21 +15,22 @@
     "0xca09485f9d8b6135798b728e3e70d968e9ba0cb7",
     "0xc62f128c4970ab4e507edccfc6b3c59998c4745d",
     "0x298cdb054f2847a5b1cd216a999502bd6b9ef0ad",
-    "0x03a80760972d1d7d0776c2a3d98f3d344aa67335"
+    "0x03a80760972d1d7d0776c2a3d98f3d344aa67335",
+    "0xba65160b955bdacf4b9ff6141582e6981c895771"
   ],
   "loader": "0x464ac0c7a41a538583efd01ebff9f704a7abe9b1",
   "poseidon": "0x472e4adecad0c3c1bfc550e7e608b4103302e637",
   "circuit_air": "0xf01d75f3514524bec608a855334e1e6292bf83d8",
   "stwo_verifier": "0xfa2b72aa67032db594dd2b7abaa72ab7b4ca0aa5",
   "snip36_verifier": "0x03bae4c4bde7cfc16cfd6bfc262a5af379fc516e",
-  "registry": "0x27b9ef1de232ea5e2dda8d6e51ef33899871d1d8",
-  "controls": "0x84611c74ba329061d042cb1dd2a747af27ee7814",
+  "registry": "0xe17f0cffbb10e2db33631cd57730a62522eb418c",
+  "controls": "0xe17f0cffbb10e2db33631cd57730a62522eb418c",
   "token1": "0xae13d989dac2f0debff460ac112a837c89baa7cd",
   "universe": [
-    "0xa98c8cd6ce27d774b1f8a4f639a46f1e52839a7a",
-    "0xcee0d3066c471398d677426238a5e00699a86661",
+    "0x8045c4c3101d8c356718d5152f0603bcb177762f",
+    "0x237897ed6eeb06313f17de6aeb989053cb928918",
     "0x5626689340cd3022b14881ed49b7d203caa328ef",
-    "0xb60b7a2219a2813beb6bbe64a010ccfc1a602a2c",
+    "0x6bb8d228e359cb6b2ab84d2a40b4f279e1210bae",
     "0x390d8c28f7b8bf3ccc74634b3306f4f233d4a837",
     "0x5f7c4fc5a366aaac503155bc4569f981d88346c5",
     "0xb7c1bc916c8409167b0f480e9cefeea7fbbb730e",
@@ -39,11 +40,40 @@
     "0xc62f128c4970ab4e507edccfc6b3c59998c4745d",
     "0x298cdb054f2847a5b1cd216a999502bd6b9ef0ad",
     "0x03a80760972d1d7d0776c2a3d98f3d344aa67335",
+    "0xba65160b955bdacf4b9ff6141582e6981c895771",
     "0xae13d989dac2f0debff460ac112a837c89baa7cd",
-    "0x27b9ef1de232ea5e2dda8d6e51ef33899871d1d8",
-    "0x84611c74ba329061d042cb1dd2a747af27ee7814"
+    "0xe17f0cffbb10e2db33631cd57730a62522eb418c"
   ],
-  "veilProgram": "0x01a37237a3cfbfbf244d6fffacf972a668795b8464406b2c0b3938114e26ab93",
-  "registryTyphoon": "0xb37e1a2a918d88a3605f6a25525879cdb9e9baea",
-  "typhoonProgram": "0x02cc13105c09ce2b8e11fb49184b288341727604d6eb9c522a8c570f0c12e5dc"
+  "tokens": [
+    {
+      "symbol": "WBNB",
+      "address": "0xae13d989dac2f0debff460ac112a837c89baa7cd",
+      "decimals": 18
+    },
+    {
+      "symbol": "USDC",
+      "address": "0xb280b614654ac87e7e2f2d61ff22402b1d826cb8",
+      "decimals": 18
+    },
+    {
+      "symbol": "BTC",
+      "address": "0x9a9923dfd4dcf55bff01f904fd8388078af4c656",
+      "decimals": 18
+    },
+    {
+      "symbol": "ETH",
+      "address": "0x06e29dd6e3a89c7ad10d06e12d7cf2ae799a5d4f",
+      "decimals": 18
+    }
+  ],
+  "setupTokens": [
+    "0xae13d989dac2f0debff460ac112a837c89baa7cd",
+    "0xb280b614654ac87e7e2f2d61ff22402b1d826cb8"
+  ],
+  "testMarket": "0xb7be3284bda8e4c4b82cbca79e10654a9bd26eab",
+  "veilProgram": "0x002f60119b7ac193cb2135c750df0f317ca9483d128264fefcb55a9c4e5ba1fc",
+  "registryTyphoon": "0x840954ed8e46a42fcc18f8f77dfdcd9b75839741",
+  "marketsTyphoon": "0x760fa449922dcbb940b7f707c2def3c89eeeccc5",
+  "settleTyphoon": "0xffc1f2d40dc77c90ec222a4453e78bfe0120983d",
+  "typhoonProgram": "0x015cabb7bc767d888214c30dc6abef35735d583f85e53de43d77413713bc2f23"
 }

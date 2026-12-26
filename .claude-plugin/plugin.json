@@ -1,6 +1,6 @@
 {
   "name": "typhoon-agentic-wallet-evm",
-  "description": "Register a Typhoon vault, shield test WBNB and send guarded private transfers on BNB Chain testnet using local proofs.",
+  "description": "Typhoon Agentic Wallet on BNB Chain testnet: private payments, withdrawals and trading against test USDC, under guardrails the human owner sets and every transaction's local proof enforces.",
   "author": {
     "name": "Typhoon"
   },

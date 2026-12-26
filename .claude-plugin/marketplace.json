@@ -3,12 +3,12 @@
   "owner": {
     "name": "Typhoon"
   },
-  "description": "Typhoon private payments on BNB Chain testnet.",
+  "description": "Typhoon private payments and trading on BNB Chain testnet.",
   "plugins": [
     {
       "name": "typhoon-agentic-wallet-evm",
       "source": "./",
-      "description": "Register a Typhoon vault, shield test WBNB and send guarded private transfers on BNB Chain testnet using local proofs."
+      "description": "Typhoon Agentic Wallet on BNB Chain testnet: private payments, withdrawals and trading against test USDC, under guardrails the human owner sets and every transaction's local proof enforces."
     }
   ]
 }

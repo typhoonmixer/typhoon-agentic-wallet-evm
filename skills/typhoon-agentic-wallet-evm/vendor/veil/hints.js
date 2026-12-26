@@ -13,6 +13,8 @@
 //   private / forced transfer  [recipient_note_slot, change_slot, recipient_channel_index,
 //                               outgoing_channel_index, subchannel_index, inputs...]
 //   withdraw                   [change_slot, inputs...]
+//   withdraw_with_compute      [change_slot, out_note_slot, out_subchannel_index, inputs...]
+//                              (the last two fixed words 0 without an outToken)
 //   prove_reserve              [reserve_slot (lock mode), inputs...]
 //   invoke                     [change_slot, out_note_slot, out_subchannel_index, inputs...]
 //   post_order                 [change_slot, receive_slot, offer_subchannel_index,
@@ -205,6 +207,16 @@ export async function transferHints(r, sender, k, recipient, token, amount, forc
 export async function withdrawHints(r, caller, k, token, amount) {
     const { notes, total } = await chooseInputNotes(r, caller, k, token, amount, false);
     return words([total > amount ? await nextNoteSlot(r, await selfKey(r, caller, k), token) : 0], notes);
+}
+/** withdraw_with_compute_derive: [change_slot, out_note_slot, out_subchannel_index, inputs...] */
+export async function withdrawWithComputeHints(r, caller, k, token, amount, outToken) {
+    const [change, ...inputs] = await withdrawHints(r, caller, k, token, amount);
+    if (!outToken)
+        return [change, 0n, 0n, ...inputs];
+    const vk = await r.viewingPublicKey(caller);
+    const ck = channelKey(caller, k, caller, vk);
+    const [slot, subchannel] = [await nextNoteSlot(r, ck, outToken), await newSubchannelIndex(r, caller, ck, outToken, vk)];
+    return [change, BigInt(slot), BigInt(subchannel), ...inputs];
 }
 export const RESERVE_MODE_SNAPSHOT = 0;
 export const RESERVE_MODE_LOCK = 1;

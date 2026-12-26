@@ -15,6 +15,7 @@ export const SETTLE_FUNCTION = {
     create_open_note: "createOpenNoteSettle",
     private_transfer: "privateTransferSettle",
     private_transfer_with_compute: "privateTransferWithComputeSettle",
+    withdraw_with_compute: "withdrawWithComputeSettle",
     forced_transfer: "forcedTransferSettle",
     withdraw: "withdrawSettle",
     prove_reserve: "proveReserveSettle",

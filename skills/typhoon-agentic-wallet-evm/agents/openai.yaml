@@ -1,4 +1,4 @@
 interface:
   display_name: "Typhoon EVM on BNB testnet"
-  short_description: "Send private WBNB transfers on BNB testnet"
-  default_prompt: "Use $typhoon-agentic-wallet-evm to check my BNB testnet vault and remaining payment limits."
+  short_description: "Pay privately and trade within limits on BNB testnet"
+  default_prompt: "Use $typhoon-agentic-wallet-evm to check my BNB testnet vault, positions and remaining limits."

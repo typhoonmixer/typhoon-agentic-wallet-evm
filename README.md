@@ -1,7 +1,7 @@
 # Typhoon Agentic Wallet EVM (`typhoon-agentic-wallet-evm`)
 
-An agent skill for private payments on BNB Chain testnet using test WBNB, under spending rules the human owner
-sets in the Typhoon app. The human only tells their agent: **"install the skill typhoon-agentic-wallet-evm from skills.sh"**.
+An agent skill for private payments, withdrawals and trading on BNB Chain testnet with test tokens (WBNB, USDC,
+BTC, ETH), under the limits and trading rules the human owner sets in the Typhoon app. The human only tells their agent: **"install the skill typhoon-agentic-wallet-evm from skills.sh"**.
 The agent then installs it, sets itself up, and asks the human for one thing: its setup file
 from the Typhoon app.
 

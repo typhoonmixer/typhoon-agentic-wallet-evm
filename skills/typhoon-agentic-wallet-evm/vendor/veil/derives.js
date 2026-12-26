@@ -7,7 +7,7 @@ import { authorizationHash, signAuthorization } from "./authorization.js";
 import { authId } from "./crypto.js";
 import { functionSelector, hexToBytes, keccak256, randomFelt, u256Limbs, word, bytesToBigInt } from "./field.js";
 import { concatBytes } from "./abi.js";
-import { cancelOrderHints, depositHints, invokeHints, postOrderHints, proveReserveHints, transferHints, withdrawHints, } from "./hints.js";
+import { cancelOrderHints, depositHints, invokeHints, postOrderHints, proveReserveHints, transferHints, withdrawHints, withdrawWithComputeHints, } from "./hints.js";
 import { PoolReader } from "./pool.js";
 import { blockTag } from "./rpc.js";
 import { decodeWords } from "./abi.js";
@@ -33,6 +33,12 @@ const FLAT = {
         u("sender"), u("recipient"), u("pvk"), u("token"), u128("amount"), u("r"), u("outgoingSalt"), u("subchannelSalt"),
         u128("recipientNoteSalt"), u128("changeNoteSalt"), u("target"), ["blockNumber", "uint64"],
     ],
+    // withdraw_derive computing with `target` inside the proof; with an outToken it also opens a note
+    // of it that the target must fill in the settle (a trade).
+    withdraw_with_compute: [
+        u("caller"), u("pvk"), u("token"), u128("amount"), u("recipient"), u("outToken"), u("auditR"), u128("changeNoteSalt"),
+        u("subchannelSalt"), u("target"), ["blockNumber", "uint64"],
+    ],
     prove_reserve: [
         u("caller"), u("pvk"), u("token"), u128("threshold"), u("commitmentSalt"), ["mode", "uint8"], ["validForSecs", "uint64"],
         u128("reserveNoteSalt"), u128("changeNoteSalt"),
@@ -51,7 +57,10 @@ const TUPLE = {
     ],
 };
 /** Array arguments after a FLAT head, before the nonce. */
-const ARRAYS = { private_transfer_with_compute: ["computeData", "invokeData"] };
+const ARRAYS = {
+    private_transfer_with_compute: ["computeData", "invokeData"],
+    withdraw_with_compute: ["computeData", "invokeData"],
+};
 const MASK_250 = (1n << 250n) - 1n;
 /** keccak256 of words mod 2^250: how the EVM pool binds a compute derive's arrays in its authorization. */
 export const wordsHash = (ws) => bytesToBigInt(keccak256(concatBytes(ws.map(word)))) & MASK_250;
@@ -60,11 +69,12 @@ const BITS = { uint256: 256, uint128: 128, uint64: 64, uint8: 8, bool: 1 };
 /** The derives that take hints (DERIVE_HINTS.md). */
 export const HINTED = new Set([
     "deposit", "create_open_note", "private_transfer", "forced_transfer", "withdraw", "prove_reserve", "invoke", "post_order", "cancel_order",
-    "private_transfer_with_compute",
+    "private_transfer_with_compute", "withdraw_with_compute",
 ]);
 export const ALL_DERIVES = [
     "register_viewing_key", "deposit", "create_open_note", "private_transfer", "forced_transfer", "withdraw", "prove_reserve",
     "revoke_reserve", "invoke", "post_order", "execute_batch", "cancel_order", "venue_fill", "private_transfer_with_compute",
+    "withdraw_with_compute",
 ];
 /** The canonical ABI signature of a derive on the pool. */
 export function deriveSignature(name) {
@@ -202,6 +212,11 @@ export function signedArguments(call) {
                 p.sender, p.recipient, ...lohi(p.pvk), p.token, p.amount, p.r, p.outgoingSalt, p.subchannelSalt, p.recipientNoteSalt,
                 p.changeNoteSalt, p.target, p.blockNumber, wordsHash(p.computeData), wordsHash(p.invokeData),
             ];
+        case "withdraw_with_compute":
+            return [
+                p.caller, ...lohi(p.pvk), p.token, p.amount, p.recipient, p.outToken, p.auditR, p.changeNoteSalt, p.subchannelSalt,
+                p.target, p.blockNumber, wordsHash(p.computeData), wordsHash(p.invokeData),
+            ];
         case "forced_transfer":
             return [p.target, ...lohi(p.pvk), p.destination, p.token, p.amount, p.r, p.outgoingSalt, p.subchannelSalt, p.destinationNoteSalt, p.changeNoteSalt, p.agent];
         case "withdraw":
@@ -244,6 +259,7 @@ export function deriveSigner(call, exchange) {
         case "forced_transfer":
             return p.agent;
         case "withdraw":
+        case "withdraw_with_compute":
         case "prove_reserve":
         case "revoke_reserve":
         case "invoke":
@@ -272,6 +288,8 @@ export async function deriveHints(r, call) {
             return transferHints(r, p.target, p.pvk, p.destination, p.token, p.amount, true);
         case "withdraw":
             return withdrawHints(r, p.caller, p.pvk, p.token, p.amount);
+        case "withdraw_with_compute":
+            return withdrawWithComputeHints(r, p.caller, p.pvk, p.token, p.amount, p.outToken);
         case "prove_reserve":
             return proveReserveHints(r, p.caller, p.pvk, p.token, p.threshold, Number(p.mode));
         case "invoke":

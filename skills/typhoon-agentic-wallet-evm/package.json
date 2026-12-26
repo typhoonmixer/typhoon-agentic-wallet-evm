@@ -1,6 +1,6 @@
 {
   "name": "typhoon-agentic-wallet-evm",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "dependencies": {
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.0",
@@ -10,5 +10,8 @@
     "node": ">=22"
   },
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
 }
